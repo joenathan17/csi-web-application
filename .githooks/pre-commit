@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+if command -v node >/dev/null 2>&1; then
+  NODE=node
+else
+  NODE=
+  for candidate in .tools/node-*-win-x64/node.exe; do
+    if [ -x "$candidate" ]; then NODE="$candidate"; break; fi
+  done
+  if [ -z "$NODE" ]; then echo 'Node.js is required for CSI project checks.' >&2; exit 1; fi
+fi
+"$NODE" scripts/project-maintenance.mjs check --staged

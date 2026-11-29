@@ -2,6 +2,48 @@
 
 Application versions follow semantic versioning. The SRS has a separate document version.
 
+## [0.2.6] - 2026-11-29
+
+### Changed
+
+- Show a clickable version badge beside CSI with dated release history from the application changelog
+
+## [0.2.5] - 2026-11-29
+
+### Changed
+
+- Make overview metrics clickable with matching distributor, CSI presence, and processing attention filters
+
+## [0.2.4] - 2026-11-29
+
+### Changed
+
+- Allow staff passwords of at least 8 characters consistently across account creation, password changes, and provisioning
+
+## [0.2.3] - 2026-11-29
+
+### Changed
+
+- Use unique case-insensitive usernames for staff sign-in and account management while preserving existing passwords and account history
+
+## [0.2.2] - 2026-11-29
+
+### Changed
+
+- Reflow staff tables into accessible labeled cards for narrow windows, mobile screens, and zoomed layouts
+
+## [0.2.1] - 2026-11-29
+
+### Changed
+
+- Continue distributor numbering from the existing app with atomic allocation, immutable codes, and permanent number reservations
+
+## [0.2.0] - 2026-11-29
+
+### Changed
+
+- Build the staff workspace, verified CSI submissions, durable PDF and email processing, reports, and separate deletion approval
+
 ## [0.1.0] - 2026-11-29
 
 ### Added

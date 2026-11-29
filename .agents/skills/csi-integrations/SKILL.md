@@ -2,7 +2,7 @@
 name: csi-integrations
 description: Change CSI sample-form definitions, PDF rendering, or local and IOD email/file-storage adapters while preserving historical submissions and recoverable processing.
 metadata:
-  app-version: "0.1.0"
+  app-version: "0.2.6"
 ---
 
 # CSI forms and integrations
@@ -24,6 +24,7 @@ Read [integration decisions](../../../docs/integrations.md) for contracts, pendi
 - Record upload status separately from SMB synchronization. Do not label an upload as SMB-synced without provider evidence.
 - Default invitations and codes to the pre-verified PIC mailbox. Keep manual invitation delivery available, and keep secrets out of request logs and audits.
 - Local email preview contains credentials by design and belongs only in ignored, access-restricted development storage. It is not an operational log or production delivery mechanism.
+- Encrypt pending email payloads with the configured application key; retain that key across restarts and clear completed/cancelled payloads. Preserve unknown remote outcomes as uncertain; a remote PDF can be reconciled only against its recorded content hash. Local retries use deterministic submission paths. See the integration reference for recovery and retry policy.
 
 Example: when nested `subDir` support is confirmed, update the storage adapter's path policy and contract test; do not change the CSI submission transaction. When email duplicate handling is clarified, update the email retry policy rather than adding retries to a request handler.
 

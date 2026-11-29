@@ -1,10 +1,10 @@
 # CSI application agent instructions
 
-<!-- app-version: 0.1.0 -->
+<!-- app-version: 0.2.6 -->
 
 ## Context
 
-Read [project status](docs/project-status.md) first; distinguish working features from planned features. The [SRS](CSI_Web_Application_SRS_Draft_0.2.md) is the requirements baseline. Staff authentication uses local database accounts. Production is Windows Server with a separate PostgreSQL database at `https://www.indofoodinternational.com/CSI/`. Infrastructure, routing, firewall configuration, and certificates are managed outside this project.
+Read [project status](docs/project-status.md) first; distinguish working features from planned features. The [SRS](CSI_Web_Application_SRS_Draft_0.2.md) is the requirements baseline. Staff authenticate with database usernames and passwords. Production uses Windows Server, a separate PostgreSQL database, and the public application URL `https://www.indofoodinternational.com/CSI/`. Infrastructure, routing, firewall configuration, and certificates are managed outside this project.
 
 ## Skills
 

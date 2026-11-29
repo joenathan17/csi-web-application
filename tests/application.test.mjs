@@ -1,0 +1,50 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {randomBytes,randomUUID} from 'node:crypto';
+import {hashPassword,verifyPassword,encrypt,decrypt} from '../src/server/security.ts';
+import {csvCell,exportRows} from '../src/server/reports.ts';
+import {createIntegrations,scopedPath,IntegrationError} from '../src/server/integrations.ts';
+import ExcelJS from 'exceljs';
+import {usernameSchema} from '../src/server/usernames.ts';
+import {USERNAME_PATTERN} from '../src/shared/access.ts';
+
+test('usernames normalize case and whitespace with matching browser validation',()=>{
+  assert.equal(usernameSchema.parse('  Logistics.Team_01  '),'logistics.team_01');
+  assert.equal(new RegExp(`^${USERNAME_PATTERN}$`,'v').test('Logistics-Team_01'),true);
+  for(const value of ['ab','a b','@admin','admin@example.com',"admin' OR '1'='1",'üser','x'.repeat(33)])assert.equal(usernameSchema.safeParse(value).success,false);
+});
+
+test('password hashing and encrypted outbox payloads protect stored credentials',async()=>{
+  const password='Synthetic test password 123!';const hash=await hashPassword(password);
+  assert.notEqual(hash,await hashPassword(password));assert.equal(await verifyPassword(password,hash),true);assert.equal(await verifyPassword('incorrect',hash),false);
+  const key=randomBytes(32),encrypted=encrypt({code:'123456'},key);
+  assert.ok(!encrypted.includes('123456'));assert.deepEqual(decrypt(encrypted,key),{code:'123456'});
+  assert.throws(()=>decrypt(encrypted,randomBytes(32)));
+});
+test('exports quote multiline data and neutralize spreadsheet formulas',async()=>{
+  assert.equal(csvCell('  =2+3'),'"\'  =2+3"');assert.equal(csvCell('a,"b"\nc'),'"a,""b""\nc"');
+  const file=await exportRows('xlsx',[{key:'value',label:'Value'}],[{value:'=HYPERLINK("unsafe")'}]);
+  const book=new ExcelJS.Workbook();await book.xlsx.load(file);assert.equal(typeof book.worksheets[0].getCell('A2').value,'string');
+});
+test('storage paths reject traversal and absolute paths',()=>{
+  for(const value of ['../secret','/secret','csi/../secret','csi\\secret','csi//secret'])assert.throws(()=>scopedPath('.local/files',value),IntegrationError);
+});
+test('IOD adapter follows documented request DTOs and treats ambiguous writes as uncertain',async()=>{
+  const original=globalThis.fetch;const calls=[];const id=randomUUID();
+  const config={emailDriver:'iod',storageDriver:'iod',iodBaseUrl:'https://provider.example',iodAppCode:'test',iodAppSecret:'fake',iodBridgeToken:'fake',iodNestedPaths:false,iodUploadIdPath:'data.fileId'};
+  try{
+    globalThis.fetch=async(url,options)=>{calls.push({url,options});return Response.json({success:true,data:{fileId:id}});};
+    const adapter=createIntegrations(config);
+    await adapter.sendEmail(randomUUID(),{to:'pic@example.com',subject:'Test',text:'Test message',purpose:'invitation'});
+    assert.deepEqual(JSON.parse(calls[0].options.body),{to:['pic@example.com'],subject:'Test',body:'Test message',isHtml:false});
+    const result=await adapter.storePdf(randomUUID(),'safe-folder',Buffer.from('%PDF-test'));
+    assert.equal(result.fileId,id);assert.equal(result.smbStatus,'unknown');assert.match(calls[1].url,/upload\?subDir=csi$/);
+    assert.deepEqual([...calls[1].options.body.keys()],['file']);
+    globalThis.fetch=async()=>Response.json({success:true,data:{unconfirmedId:id}});
+    await assert.rejects(adapter.storePdf(randomUUID(),'safe',Buffer.from('%PDF-test')),error=>error.code==='IOD_FILE_ID_UNCONFIRMED'&&error.uncertain);
+    globalThis.fetch=async()=>{throw new Error('timeout');};
+    await assert.rejects(adapter.sendEmail(randomUUID(),{to:'pic@example.com',subject:'Test',text:'Test',purpose:'verification'}),error=>error.uncertain);
+    globalThis.fetch=async()=>new Response(null,{status:404});
+    await adapter.deletePdf({storage_driver:'iod',file_path:null,file_id:id});
+  }finally{globalThis.fetch=original;}
+});

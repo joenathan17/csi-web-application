@@ -1,0 +1,259 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {randomUUID,randomBytes} from 'node:crypto';
+import {readFile,mkdir,rm,writeFile} from 'node:fs/promises';
+import path from 'node:path';
+import pg from 'pg';
+import {buildApp} from '../src/server/app.ts';
+import {loadConfig} from '../src/server/config.ts';
+import {hashPassword,decrypt} from '../src/server/security.ts';
+import {createWorker} from '../src/server/jobs.ts';
+import {createApplicationLogger} from '../src/server/logging.ts';
+
+test('CSI application enforces access, immutable history, recoverable processing, and separate approval',async t=>{
+  if(process.env.NODE_ENV==='production')throw new Error('Application fixtures require a development database');
+  const schema=`csi_test_${randomUUID().replaceAll('-','')}`;
+  const adminPool=new pg.Pool({connectionString:process.env.DATABASE_URL});
+  const directory=path.resolve('.local/application-tests',schema);
+  const pool=new pg.Pool({connectionString:process.env.DATABASE_URL,options:`-c search_path=${schema},public`,max:8});
+  let instance;
+  try{
+    await adminPool.query(`CREATE SCHEMA "${schema}"`);
+    for(const file of ['001_audit_events.sql','002_application.sql','003_distributor_numbering.sql','004_staff_usernames.sql'])await pool.query(await readFile(new URL(`../migrations/${file}`,import.meta.url),'utf8'));
+    await mkdir(directory,{recursive:true});
+    const config={...loadConfig(),encryptionKey:randomBytes(32),storageDriver:'local',emailDriver:'local',storageDirectory:path.join(directory,'files'),emailDirectory:path.join(directory,'mail')};
+    instance=await buildApp(config,{database:pool,worker:false,quiet:true});
+    const {app,worker}=instance;const prefix='/CSI/api';const password='Synthetic CSI test password 123!';const hash=await hashPassword(password);
+    const users={};
+    for(const role of ['admin','viewer','approver','logistics']){
+      const id=randomUUID();await pool.query('INSERT INTO staff_users(id,username,email,display_name,password_hash,role) VALUES($1,$2,$3,$4,$5,$6)',[id,role,`${role}@example.com`,role,hash,role]);
+      const response=await app.inject({method:'POST',url:`${prefix}/auth/login`,payload:{username:role,password}});assert.equal(response.statusCode,200);
+      users[role]={id,cookie:response.headers['set-cookie'].split(';')[0],csrf:response.json().csrf};
+    }
+    let loginAddress=10;
+    async function request(route,method='GET',payload=undefined,actor=users.admin,extra={}){
+      return app.inject({method,url:`${prefix}${route}`,...(route==='/auth/login'?{remoteAddress:`192.0.2.${loginAddress++}`}:{ }),headers:{...(actor?{cookie:actor.cookie,'x-csrf-token':actor.csrf}:{}),...extra},...(payload===undefined?{}:{payload})});
+    }
+    async function ok(route,method='GET',payload=undefined,actor=users.admin){const response=await request(route,method,payload,actor);assert.equal(response.statusCode,200,`${method} ${route}: ${response.body}`);return response.json();}
+    const profile={name:'Test Trading',country:'Singapore',externalCode:'007',address:'123 Example Street',picName:'Test Contact',picEmail:'pic@example.com',picPhone:'+65 12345678',picVerified:true,status:'active'};
+    const distributor=(await ok('/distributors','POST',profile)).id;
+    let publicUser,invitation,receipt,submissionId,interruptedFile;
+    async function inviteAndOpen(){
+      const invite=await ok(`/distributors/${distributor}/invitations`,'POST',{days:7,method:'manual'});
+      const open=await request('/public/open','POST',{token:invite.url.split('/').at(-1)},null);assert.equal(open.statusCode,200);
+      const actor={cookie:open.headers['set-cookie'].split(';')[0],csrf:open.json().csrf};
+      const job=(await pool.query(`SELECT encrypted_payload FROM outbox_jobs WHERE source_id=$1 AND kind='email' ORDER BY created_at DESC LIMIT 1`,[invite.id])).rows[0];
+      const code=decrypt(job.encrypted_payload,config.encryptionKey).text.match(/\b\d{6}\b/)[0];
+      return{invite,actor,code};
+    }
+    await t.test('database login, least privilege, CSRF, and cookie protection',async()=>{
+      assert.equal((await request('/users','GET',undefined,users.viewer)).statusCode,403);
+      assert.equal((await request('/distributors','POST',profile,users.viewer)).statusCode,403);
+      assert.equal((await request('/distributors','POST',profile,users.admin,{'x-csrf-token':'wrong'})).statusCode,403);
+      assert.equal((await request('/distributors','POST',profile,users.admin,{origin:'https://untrusted.example'})).statusCode,403);
+      assert.equal((await request('/dashboard','GET',undefined,null)).statusCode,401);
+      const invalid=await request('/auth/login','POST',{username:'unknown',password:'wrong'},null);assert.equal(invalid.statusCode,401);
+      assert.equal((await request('/development/mail','GET',undefined,users.viewer)).statusCode,403);
+    });
+    await t.test('username login, case-insensitive uniqueness, account rename, and disabled-account rejection',async()=>{
+      const normalized=await ok('/auth/login','POST',{username:'  ADMIN  ',password},null);assert.equal(normalized.user.username,'admin');
+      const wrong=await request('/auth/login','POST',{username:'admin',password:'wrong'},null);
+      const unknown=await request('/auth/login','POST',{username:'no_such_staff',password:'wrong'},null);assert.equal(wrong.statusCode,401);assert.deepEqual(wrong.json(),unknown.json());
+      assert.equal((await request('/auth/login','POST',{email:'admin@example.com',password},null)).statusCode,400);
+      assert.equal((await request('/auth/login','POST',{username:'admin@example.com',password},null)).statusCode,400);
+      const body={username:'  Logistics.Test  ',email:'username-fixture@example.com',displayName:'Username Fixture',password,role:'viewer'};
+      const created=await ok('/users','POST',body);const listed=(await ok('/users')).users.find(user=>user.id===created.id);assert.equal(listed.username,'logistics.test');
+      assert.equal((await request('/users','POST',{...body,email:'another@example.com',username:'LOGISTICS.TEST'})).statusCode,409);
+      assert.equal((await request('/users','POST',{...body,username:'bad name'})).statusCode,400);
+      assert.equal((await request('/users','POST',{...body,username:'another.user'},users.viewer)).statusCode,403);
+      await assert.rejects(pool.query('UPDATE staff_users SET username=$2 WHERE id=$1',[created.id,'MixedCase']),{code:'23514'});
+      const login=await request('/auth/login','POST',{username:'LOGISTICS.TEST',password},null);assert.equal(login.statusCode,200);
+      assert.ok(login.headers['set-cookie'].includes('HttpOnly')&&login.headers['set-cookie'].includes('SameSite=Lax'));
+      const actor={cookie:login.headers['set-cookie'].split(';')[0],csrf:login.json().csrf};
+      await ok(`/users/${created.id}`,'PUT',{username:'renamed.staff',role:'viewer',active:true});
+      assert.equal((await request('/dashboard','GET',undefined,actor)).statusCode,401);
+      assert.equal((await request('/auth/login','POST',{username:'logistics.test',password},null)).statusCode,401);
+      assert.equal((await request('/auth/login','POST',{username:'renamed.staff',password},null)).statusCode,200);
+      await ok(`/users/${created.id}`,'PUT',{role:'viewer',active:false});
+      assert.equal((await request('/auth/login','POST',{username:'renamed.staff',password},null)).statusCode,401);
+    });
+    await t.test('staff creation and password changes accept eight characters and reject shorter passwords',async()=>{
+      const initial='Test123!',replacement='Next123!';
+      const body={username:'password.fixture',email:'password-fixture@example.com',displayName:'Password Fixture',role:'viewer'};
+      for(const invalid of ['1234567','x'.repeat(129)])assert.equal((await request('/users','POST',{...body,password:invalid})).statusCode,400);
+      const created=await ok('/users','POST',{...body,password:initial});
+      async function signIn(value){return request('/auth/login','POST',{username:body.username,password:value},null);}
+      const first=await signIn(initial),second=await signIn(initial);assert.equal(first.statusCode,200);assert.equal(second.statusCode,200);
+      const actor={cookie:first.headers['set-cookie'].split(';')[0],csrf:first.json().csrf};
+      const other={cookie:second.headers['set-cookie'].split(';')[0],csrf:second.json().csrf};
+      for(const invalid of ['1234567','x'.repeat(129)])assert.equal((await request('/auth/password','POST',{currentPassword:initial,newPassword:invalid},actor)).statusCode,400);
+      assert.equal((await request('/auth/password','POST',{currentPassword:'incorrect',newPassword:replacement},actor)).statusCode,400);
+      await ok('/auth/password','POST',{currentPassword:initial,newPassword:replacement},actor);
+      assert.equal((await signIn(initial)).statusCode,401);assert.equal((await signIn(replacement)).statusCode,200);
+      assert.equal((await request('/auth/me','GET',undefined,actor)).statusCode,200);
+      assert.equal((await request('/auth/me','GET',undefined,other)).statusCode,401);
+      const row=(await pool.query('SELECT password_hash FROM staff_users WHERE id=$1',[created.id])).rows[0];
+      assert.notEqual(row.password_hash,replacement);assert.ok(row.password_hash.startsWith('scrypt$'));
+    });
+    await t.test('username login retains its per-address rate limit',async()=>{
+      for(let attempt=0;attempt<9;attempt++){
+        const response=await app.inject({method:'POST',url:`${prefix}/auth/login`,remoteAddress:'192.0.2.250',payload:{username:'no_such_staff',password:'wrong'}});
+        assert.equal(response.statusCode,attempt<8?401:429);
+      }
+    });
+    await t.test('numbering requires administrator initialization and allocates unique numbers concurrently',async()=>{
+      const initial=await ok('/settings/distributor-numbering');assert.equal(initial.configured,false);assert.equal(initial.minimumLastNumber,7);
+      assert.equal((await request('/distributors','POST',{...profile,externalCode:''})).statusCode,409);
+      assert.equal((await request('/settings/distributor-numbering','POST',{lastNumber:7},users.logistics)).statusCode,403);
+      assert.equal((await request('/settings/distributor-numbering','POST',{lastNumber:6})).statusCode,409);
+      assert.equal((await request('/settings/distributor-numbering','POST',{lastNumber:-1})).statusCode,400);
+      assert.equal((await ok('/settings/distributor-numbering','POST',{lastNumber:7})).nextCode,'008');
+      assert.equal((await request('/settings/distributor-numbering','POST',{lastNumber:100})).statusCode,409);
+      const created=await Promise.all([ok('/distributors','POST',{...profile,name:'Numbering A',externalCode:''}),ok('/distributors','POST',{...profile,name:'Numbering B',externalCode:''})]);
+      assert.deepEqual(created.map(row=>row.externalCode).sort(),['008','009']);
+      assert.equal((await request('/distributors','POST',{...profile,externalCode:'8'})).statusCode,409);
+      assert.equal((await request(`/distributors/${distributor}`,'PUT',{...profile,externalCode:'099'})).statusCode,409);
+      assert.equal((await ok('/settings/distributor-numbering')).nextCode,'010');
+    });
+    await t.test('failed distributor creation rolls back its number reservation',async()=>{
+      await pool.query(`CREATE FUNCTION reject_numbering_fixture() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.name='Deliberate insert failure' THEN RAISE EXCEPTION 'fixture rejection' USING ERRCODE='23514'; END IF; RETURN NEW; END; $$; CREATE TRIGGER reject_numbering_fixture BEFORE INSERT ON distributors FOR EACH ROW EXECUTE FUNCTION reject_numbering_fixture()`);
+      try{
+        assert.equal((await request('/distributors','POST',{...profile,name:'Deliberate insert failure',externalCode:''})).statusCode,500);
+        assert.equal((await ok('/settings/distributor-numbering')).nextCode,'010');
+        assert.equal((await pool.query('SELECT 1 FROM distributor_number_reservations WHERE number=10')).rowCount,0);
+      }finally{await pool.query('DROP TRIGGER reject_numbering_fixture ON distributors; DROP FUNCTION reject_numbering_fixture()');}
+    });
+    await t.test('only verified active PICs can be invited; replacement and deactivation revoke old links',async()=>{
+      const unverified=await ok('/distributors','POST',{...profile,name:'Unverified',externalCode:'UNVERIFIED-TEST',picVerified:false});
+      assert.equal((await request(`/distributors/${unverified.id}/invitations`,'POST',{})).statusCode,409);
+      const first=await ok(`/distributors/${distributor}/invitations`,'POST',{});
+      const second=await ok(`/distributors/${distributor}/invitations`,'POST',{method:'manual'});
+      assert.equal((await request('/public/open','POST',{token:first.url.split('/').at(-1)},null)).statusCode,410);
+      await ok(`/distributors/${distributor}`,'PUT',{...profile,status:'inactive',reason:'Temporarily inactive'});
+      await ok(`/distributors/${distributor}`,'PUT',{...profile,reason:'Restored active status'});
+      assert.equal((await request('/public/open','POST',{token:second.url.split('/').at(-1)},null)).statusCode,410);
+      const expired=await ok(`/distributors/${distributor}/invitations`,'POST',{method:'manual'});
+      await pool.query(`UPDATE invitations SET expires_at=now()-interval '1 second' WHERE id=$1`,[expired.id]);
+      assert.equal((await request('/public/open','POST',{token:expired.url.split('/').at(-1)},null)).statusCode,410);
+    });
+    await t.test('OTP limits commit across failures; replacement codes invalidate earlier credentials',async()=>{
+      const opened=await inviteAndOpen();publicUser=opened.actor;invitation=opened.invite;
+      assert.equal((await request('/public/submit','POST',{},publicUser)).statusCode,403);
+      const wrong=opened.code==='000000'?'000001':'000000';
+      for(let i=0;i<5;i++)assert.equal((await request('/public/code/verify','POST',{code:wrong},publicUser)).statusCode,400);
+      assert.equal((await request('/public/code/verify','POST',{code:opened.code},publicUser)).statusCode,400);
+      assert.equal((await pool.query('SELECT otp_attempts FROM invitations WHERE id=$1',[invitation.id])).rows[0].otp_attempts,5);
+      await pool.query(`UPDATE invitations SET otp_sent_at=now()-interval '61 seconds' WHERE id=$1`,[invitation.id]);
+      await ok('/public/code/resend','POST',{},publicUser);
+      const latest=(await pool.query(`SELECT encrypted_payload FROM outbox_jobs WHERE source_id=$1 AND kind='email' ORDER BY created_at DESC LIMIT 1`,[invitation.id])).rows[0];
+      const replacement=decrypt(latest.encrypted_payload,config.encryptionKey).text.match(/\b\d{6}\b/)[0];
+      if(replacement!==opened.code)assert.equal((await request('/public/code/verify','POST',{code:opened.code},publicUser)).statusCode,400);
+      await ok('/public/code/verify','POST',{code:replacement},publicUser);
+      const form=await ok('/public/session','GET',undefined,publicUser);assert.equal(form.stage,'form');assert.equal(form.answers.picEmail,profile.picEmail);
+      assert.equal((await request('/dashboard','GET',undefined,publicUser)).statusCode,401);
+    });
+    const answers={companyName:'Updated Trading',country:'Singapore',address:'123 Example Street',picName:'Test Contact',picEmail:'pic@example.com',picPhone:'+65 12345678',portOfDischarge:'Singapore',incoterm:'FOB',shippingInstructions:'Handle carefully',confirmed:true};
+    await t.test('validation leaves the link usable and simultaneous submits accept one immutable version',async()=>{
+      assert.equal((await request('/public/submit','POST',{...answers,confirmed:false},publicUser)).statusCode,400);
+      assert.equal((await request('/public/submit','POST',{...answers,picEmail:'other@example.com'},publicUser)).statusCode,400);
+      const responses=await Promise.all([request('/public/submit','POST',answers,publicUser),request('/public/submit','POST',answers,publicUser)]);
+      assert.deepEqual(responses.map(r=>r.statusCode).sort(),[200,410]);receipt=responses.find(r=>r.statusCode===200).json();assert.equal(receipt.version,1);
+      const rows=(await pool.query('SELECT * FROM csi_submissions WHERE distributor_id=$1',[distributor])).rows;assert.equal(rows.length,1);submissionId=rows[0].id;
+      assert.equal(rows[0].form_snapshot.version,'sample-1');assert.equal(rows[0].answers.shippingInstructions,'Handle carefully');
+      await assert.rejects(pool.query(`UPDATE csi_submissions SET company_name='Tampered' WHERE id=$1`,[submissionId]),{code:'23514'});
+      assert.equal((await ok('/public/session','GET',undefined,publicUser)).stage,'complete');
+      assert.equal((await pool.query('SELECT state FROM invitations WHERE id=$1',[invitation.id])).rows[0].state,'used');
+    });
+    await t.test('local PDF failures preserve acceptance and durable retry produces an authorized PDF',async()=>{
+      await pool.query(`UPDATE outbox_jobs SET status='cancelled',encrypted_payload=NULL WHERE kind='email'`);
+      const blocked=path.join(directory,'not-a-directory');await writeFile(blocked,'test');
+      const logger=createApplicationLogger();logger.level='silent';const broken=createWorker(pool,{...config,storageDirectory:blocked},logger);
+      await broken.runOnce();let job=(await pool.query(`SELECT * FROM outbox_jobs WHERE source_id=$1 AND kind='pdf'`,[submissionId])).rows[0];
+      assert.equal(job.status,'queued');assert.equal(job.attempts,1);
+      assert.equal((await pool.query('SELECT count(*)::int n FROM csi_submissions WHERE id=$1',[submissionId])).rows[0].n,1);
+      assert.equal((await request('/public/submit','POST',answers,publicUser)).statusCode,410);
+      await pool.query('UPDATE outbox_jobs SET next_attempt_at=now() WHERE id=$1',[job.id]);await worker.runOnce();
+      const pdf=await request(`/submissions/${submissionId}/pdf`);assert.equal(pdf.statusCode,200);assert.equal(pdf.rawPayload.subarray(0,5).toString(),'%PDF-');
+      assert.equal((await request(`/submissions/${submissionId}/pdf`,'GET',undefined,null)).statusCode,401);
+      job=(await pool.query('SELECT status FROM outbox_jobs WHERE id=$1',[job.id])).rows[0];assert.equal(job.status,'completed');
+    });
+    await t.test('interrupted remote uploads remain uncertain rather than creating duplicate writes',async()=>{
+      const id=randomUUID();
+      await pool.query(`INSERT INTO outbox_jobs(id,kind,source_id,distributor_id,deduplication_key,status,started_at,attempts) VALUES($1,'pdf',$2,$3,$4,'processing',now()-interval '6 minutes',1)`,[id,submissionId,distributor,`interrupted:${id}`]);
+      await pool.query(`UPDATE generated_documents SET status='processing' WHERE submission_id=$1`,[submissionId]);
+      const logger=createApplicationLogger();logger.level='silent';
+      const remote=createWorker(pool,{...config,storageDriver:'iod',iodBaseUrl:'https://provider.example'},logger);
+      assert.equal(await remote.runOnce(),false);
+      assert.equal((await pool.query('SELECT status FROM outbox_jobs WHERE id=$1',[id])).rows[0].status,'uncertain');
+      assert.equal((await pool.query('SELECT status FROM generated_documents WHERE submission_id=$1',[submissionId])).rows[0].status,'uncertain');
+      assert.equal(await remote.runOnce(),false);
+      await pool.query(`UPDATE outbox_jobs SET status='cancelled' WHERE id=$1`,[id]);
+      await pool.query(`UPDATE generated_documents SET status='stored',error_code=NULL WHERE submission_id=$1`,[submissionId]);
+    });
+    await t.test('new invitations create versions without changing prior snapshots; reports include missing CSI',async()=>{
+      const next=await inviteAndOpen();await ok('/public/code/verify','POST',{code:next.code},next.actor);
+      const second=await ok('/public/submit','POST',{...answers,companyName:'Second version company'},next.actor);assert.equal(second.version,2);
+      const history=await ok(`/distributors/${distributor}`);assert.equal(history.history.length,2);assert.equal(history.history[1].company_name,'Updated Trading');
+      // Simulate a local write completed just before a crash prevented metadata persistence.
+      const folder=path.join(config.storageDirectory,'csi',history.distributor.storage_folder);await mkdir(folder,{recursive:true});interruptedFile=path.join(folder,`${history.history[0].id}.pdf`);await writeFile(interruptedFile,'%PDF-synthetic interrupted write');
+      const report=await ok('/reports/active');assert.equal(report.rows.find(row=>row.id===distributor).external_code,'007');assert.ok(report.rows.some(row=>row.review_status==='missing'));assert.equal(report.rows.find(row=>row.id===distributor).review_status,'not_configured');
+      await ok('/settings','PUT',{reviewIntervalDays:30,approverRoles:['admin','approver']});
+      assert.equal((await ok('/reports/active')).rows.find(row=>row.id===distributor).review_status,'current');
+      assert.equal((await request('/settings','PUT',{reviewIntervalDays:30,approverRoles:[]})).statusCode,400);
+      const csv=await request('/reports/active/export?format=csv');assert.equal(csv.statusCode,200);assert.match(csv.body,/Second version company/);
+      const dashboard=await ok('/dashboard');
+      const present=await ok('/distributors?csi=present'),missing=await ok('/reports/active?csi=missing'),active=await ok('/distributors?status=active');
+      assert.equal(present.total,dashboard.withCsi);assert.equal(missing.total,dashboard.missing);assert.equal(active.total,dashboard.active);
+      assert.ok(present.rows.every(row=>row.submission_id));assert.ok(missing.rows.every(row=>!row.submission_id&&row.status==='active'));
+      const missingExport=await request('/reports/active/export?format=csv&csi=missing');assert.equal(missingExport.statusCode,200);assert.ok(!missingExport.body.includes('Second version company'));
+      const presentExport=await request('/reports/active/export?format=csv&csi=present');assert.equal(presentExport.statusCode,200);assert.match(presentExport.body,/Second version company/);
+      assert.equal((await request('/distributors?csi=invalid')).statusCode,400);
+      const attention=await ok('/jobs?status=attention');assert.equal(attention.jobs.length,dashboard.jobs.failed);assert.ok(attention.jobs.every(job=>['failed','uncertain'].includes(job.status)));
+      assert.equal((await request('/jobs?status=invalid')).statusCode,400);
+      const xlsx=await request(`/distributors/${distributor}/history/export?format=xlsx`);assert.equal(xlsx.statusCode,200);assert.equal(xlsx.rawPayload.subarray(0,2).toString(),'PK');
+    });
+    await t.test('archive and restore keep history; hard deletion requires a separate eligible approver',async()=>{
+      await ok(`/distributors/${distributor}/archive`,'POST',{reason:'Archive for test'});
+      assert.ok(!(await ok('/reports/active')).rows.some(row=>row.id===distributor));
+      await ok(`/distributors/${distributor}/restore`,'POST',{});
+      assert.equal((await ok(`/distributors/${distributor}`)).distributor.status,'inactive');
+      await ok(`/distributors/${distributor}/archive`,'POST',{reason:'Final archive for test'});
+      const deletion=await ok(`/distributors/${distributor}/deletion-request`,'POST',{reason:'Synthetic test cleanup'});
+      assert.equal((await request(`/deletions/${deletion.id}/decision`,'POST',{decision:'approved'})).statusCode,403);
+      assert.equal((await request(`/deletions/${deletion.id}/execute`,'POST',{confirmed:true})).statusCode,409);
+      await ok(`/deletions/${deletion.id}/decision`,'POST',{decision:'approved'},users.approver);
+      assert.equal((await request(`/distributors/${distributor}/restore`,'POST',{})).statusCode,409);
+      assert.equal((await request(`/deletions/${deletion.id}/execute`,'POST',{confirmed:false})).statusCode,400);
+      await ok(`/deletions/${deletion.id}/execute`,'POST',{confirmed:true});
+      assert.equal((await pool.query('SELECT 1 FROM distributors WHERE id=$1',[distributor])).rowCount,0);
+      assert.equal((await pool.query('SELECT 1 FROM csi_submissions WHERE distributor_id=$1',[distributor])).rowCount,0);
+      assert.equal((await ok('/deletions')).requests[0].status,'completed');
+      await assert.rejects(readFile(interruptedFile),{code:'ENOENT'});
+      assert.equal((await request('/distributors','POST',profile)).statusCode,409,'A deleted distributor number must remain reserved');
+    });
+    await t.test('importing a higher existing number advances the counter without changing existing assignments',async()=>{
+      const imported=await ok('/distributors','POST',{...profile,name:'Imported fixture',externalCode:'25'});assert.equal(imported.externalCode,'025');
+      assert.equal((await ok('/settings/distributor-numbering')).nextCode,'026');
+      assert.equal((await request('/distributors','POST',{...profile,externalCode:'025'})).statusCode,409);
+    });
+    await t.test('three digits is a minimum display width, so 999 is followed by 1000',async()=>{
+      await pool.query('UPDATE distributor_numbering SET last_issued=999 WHERE singleton');
+      const next=await ok('/distributors','POST',{...profile,name:'Rollover fixture',externalCode:''});assert.equal(next.externalCode,'1000');
+      assert.equal((await ok('/settings/distributor-numbering')).nextCode,'1001');
+      await pool.query('UPDATE distributor_numbering SET last_issued=$1 WHERE singleton',[Number.MAX_SAFE_INTEGER]);
+      assert.equal((await request('/distributors','POST',{...profile,externalCode:''})).statusCode,409);
+    });
+    await t.test('disabling a staff account immediately invalidates its sessions',async()=>{
+      await ok(`/users/${users.viewer.id}`,'PUT',{active:false,role:'viewer'});
+      assert.equal((await request('/dashboard','GET',undefined,users.viewer)).statusCode,401);
+      assert.equal((await request(`/users/${users.admin.id}`,'PUT',{active:false,role:'admin'})).statusCode,409);
+    });
+  }finally{
+    if(instance)await instance.app.close();await pool.end();
+    if(!/^csi_test_[a-f0-9]{32}$/.test(schema))throw new Error('Unsafe test schema');
+    await adminPool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);await adminPool.end();
+    const testRoot=path.resolve('.local/application-tests')+path.sep;
+    if(!directory.startsWith(testRoot)||path.basename(directory)!==schema)throw new Error('Unsafe test directory');
+    await rm(directory,{recursive:true,force:true});
+  }
+});

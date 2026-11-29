@@ -1,6 +1,6 @@
 {
   "name": "csi-web-application",
-  "version": "0.1.0",
+  "version": "0.2.6",
   "private": true,
   "type": "module",
   "description": "Customer Shipping Information application for Logistics",
@@ -13,9 +13,17 @@
     }
   },
   "scripts": {
+    "build": "npm run typecheck && tsc -p tsconfig.server.json && vite build",
+    "start": "node --env-file=.env dist/server/index.js",
+    "dev": "node --env-file=.env --watch src/server/index.ts",
+    "dev:ui": "vite",
+    "setup": "npm run db:migrate && node --env-file=.env scripts/create-user.mjs --credentials-file .local/first-login.txt",
+    "user:create": "node --env-file=.env scripts/create-user.mjs",
+    "demo:seed": "node --env-file=.env scripts/seed-demo.mjs",
     "typecheck": "tsc --noEmit",
-    "test": "node --test tests/logging.test.mjs tests/audit.test.mjs tests/project-maintenance.test.mjs",
-    "test:db": "node --env-file=.env --test tests/audit.db.test.mjs",
+    "test": "node --test tests/logging.test.mjs tests/audit.test.mjs tests/project-maintenance.test.mjs tests/application.test.mjs",
+    "test:db": "node --env-file=.env --test tests/audit.db.test.mjs tests/application.db.test.mjs tests/usernames.db.test.mjs",
+    "test:browser": "node --env-file=.env --test tests/browser.test.mjs",
     "check": "npm run typecheck && npm test && npm run project:check",
     "repo:setup": "node scripts/setup-repository.mjs",
     "project:check": "node scripts/project-maintenance.mjs check",
@@ -43,6 +51,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.1",
     "@types/node": "^26.6.11",
     "@types/pdfkit": "^0.17.7",
     "@types/pg": "^8.23.1",

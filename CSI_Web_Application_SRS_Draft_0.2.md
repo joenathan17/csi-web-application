@@ -136,7 +136,7 @@ Confirmed requirements reflect stakeholder decisions. Items marked Proposed are 
 
 FR-001  [Confirmed] The system shall authenticate Logistics users before exposing distributor, invitation, submission, report, or PDF-management functions.
 
-FR-002  [Confirmed] The system shall use staff accounts stored in the application PostgreSQL database for the initial release. Login shall validate a unique login identifier and password against an active staff account, using a securely stored password hash rather than a plaintext or reversibly encrypted password. The system shall enforce role-based permissions for distributor management, link creation, CSI/PDF access, reports, settings, deletion requests, and approvals. External identity-provider integration is not required for the initial release. MFA is deferred from the initial release.
+FR-002  [Confirmed] The system shall use staff accounts stored in the application PostgreSQL database for the initial release. Login shall validate a unique, case-insensitive username and password against an active staff account, using a securely stored password hash rather than a plaintext or reversibly encrypted password. New staff passwords shall contain 8-128 characters for account creation and password changes. The system shall enforce role-based permissions for distributor management, link creation, CSI/PDF access, reports, settings, deletion requests, and approvals. External identity-provider integration is not required for the initial release. MFA is deferred from the initial release.
 
 FR-003  [Confirmed] The system shall maintain a distributor active/inactive status managed by authorized Logistics staff. Distributor status shall be separate from CSI submission status.
 
@@ -149,6 +149,8 @@ FR-004A  [Confirmed] The system shall provide a Distributor Management menu with
 FR-004B  [Confirmed] The system shall allow authorized Logistics staff to create an initial distributor record before the first invitation. The application shall generate an immutable internal distributor ID automatically. Any external distributor identifier shall be stored separately. The profile shall reflect the latest accepted CSI while preserving the submitted values in each immutable CSI version.
 
 FR-004C  [Confirmed] The system shall audit distributor activation and deactivation, including actor, timestamp, old and new status, and reason. Deactivation shall immediately revoke any unused active invitation.
+
+FR-004D  [Confirmed — stakeholder clarification, 2026-11-29] CSI is used before a new distributor is entered in the existing application. An administrator shall initialize distributor business numbering from the last number supplied by that application. CSI shall assign the next number when a distributor is created, display at least three digits with leading zeros, prevent duplicate allocation under concurrency, and retain assigned numbers after permanent deletion. The generated internal UUID remains separate. The same business number is then used when the distributor is entered in the existing application; automatic master-data synchronization is outside the current scope.
 
 ### 5.2 Invitation links
 

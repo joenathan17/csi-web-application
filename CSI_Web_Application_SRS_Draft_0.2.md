@@ -23,7 +23,7 @@ Current product direction. Logistics manages distributor profiles and creates ex
 | Version | 0.2 |
 | Status | Planning draft for review |
 | Date | 29 November 2026 |
-| Next inputs | Approved CSI form and PDF template; API behavior confirmations |
+| Next inputs | Additional translations and validation-policy review; CSI API credentials and remaining provider behavior confirmations |
 
 ## Contents
 
@@ -62,7 +62,7 @@ The system will manage distributor records and PIC contacts, create and track su
 - On-premises deployment in Indonesia, public internet access, and a separate database server.
 ### 1.4 Out of scope for this draft
 
-- The exact CSI fields, field types, validation rules, and PDF layout; these depend on the form that will be supplied.
+- The user supplied the Customer Shipment Instruction workbook; fields and PDF section order are mapped in [template decisions](docs/csi-template.md). Required/optional validation is initially an application policy because the blank workbook does not mark mandatory fields; additional business review and translations remain open.
 - Distributor master-data synchronization with another system unless separately approved.
 - Final list of optional interface and CSI template translations; English is the initial default.
 - Any country-specific legal conclusion for every distributor jurisdiction. Privacy/legal review is recommended but is not a mandatory launch gate.
@@ -180,7 +180,7 @@ FR-014  [Confirmed] Verification codes shall expire after 10 minutes, allow at m
 
 FR-015  [Confirmed] User-facing wording and audit records shall describe the verification as mailbox-access verification, not legal identity verification. Link and code are delivered to the same pre-verified mailbox and do not provide an independent second factor.
 
-FR-016  [Open] The system shall present the approved CSI form and apply field-level requiredness, type, length, format, and conditional validation rules defined from the supplied form.
+FR-016  [Confirmed; validation-policy review available] The system shall present the fifteen-section Customer Shipment Instruction form supplied in Format CSI New.xls, including parties/addresses, ports, document recipient, payment/pricing/freight/B/L choices, bank information, required documents, shipping marks, and other requirements. It shall apply server-side field validation, typed conditional T/T days, and document-option validation; the initial requiredness policy is documented separately from the blank template. New form versions must preserve older invitations and snapshots.
 
 FR-017  [Confirmed] The system shall validate form data on the server and preserve user entries when validation errors occur, while the link remains active.
 
@@ -192,11 +192,11 @@ FR-019A  [Confirmed] After the CSI is successfully saved, the system shall show 
 
 ### 5.4 PDF and storage API
 
-FR-020  [Confirmed] After each accepted CSI version, the system shall generate a PDF using the submitted data. The exact template, layout, and language shall follow the approved CSI document design.
+FR-020  [Confirmed] After each accepted CSI version, the system shall generate a PDF from that version's saved form definition and submitted answers. The Customer Shipment Instruction layout follows the supplied workbook's sections 1-7 on the first page and 8-15 on the second, with continuation pages for long answers. Historical sample PDFs keep their original renderer; English is the initial language.
 
 FR-021  [Confirmed] The app shall upload PDFs from the application server to the company File Storage API over HTTPS using server-side credentials.
 
-FR-021A  [Open] The app shall enforce a 10 MB maximum size for each generated PDF. It shall organize files under the csi subdirectory in a per-distributor folder named from the generated distributor ID and a sanitized distributor name, subject to API confirmation of nested-path support.
+FR-021A  [Confirmed] The app shall enforce a 10 MB maximum size for each generated PDF. It shall organize files under the csi subdirectory in a per-distributor folder named from the generated distributor ID and a sanitized initial distributor name. Nested-path support is confirmed; a distributor rename shall not move its existing folder.
 
 FR-022  [Confirmed] The system shall store the file API identifier and relevant metadata against the CSI version. It shall not treat an API file ID as authorization for a user to view a file.
 
@@ -206,7 +206,7 @@ FR-024  [Proposed] The app shall expose the PDF to authorized Logistics staff th
 
 FR-025  [Confirmed] The system shall record a durable status for every generated PDF: queued, uploading, stored, SMB sync pending, or failed. It shall provide a support-visible way to identify unresolved failures and alert Logistics or IT support when action is needed.
 
-FR-026  [Open] The system shall retry temporary upload failures and prevent duplicate PDFs. It shall use API idempotency if available; otherwise it shall reconcile whether the file already exists before retrying. Upload status and SMB sync status shall be tracked separately. API retry, automatic-sync, idempotency, reconciliation, and file-ID details remain external dependencies.
+FR-026  [Confirmed; SMB status fields pending] The API shall retain accepted files for scheduled automatic SMB synchronization/retry when SMB storage is unavailable. CSI shall not trigger manual sync, schedule SMB retries, or re-upload an accepted file to recover an SMB failure. The provider does not currently prevent duplicate uploads. CSI shall retain durable request outcomes, keep upload acceptance separate from SMB completion, and avoid blind retries after a lost response or other uncertain request outcome. A valid upload response contains success=true and data.fileId (UUID). Caller-visible SMB status fields remain to be confirmed.
 
 ### 5.5 Reports
 
@@ -261,7 +261,7 @@ FR-036  [Proposed] The system shall retain an audit event for deletion requests,
 - Store timestamps in UTC. Display invitation expiry to Logistics in Jakarta time; other timestamps should include a clear timezone or locale presentation.
 - Use database migrations under source control. PostgreSQL is the selected database for the initial release; MySQL support is not required.
 - Generate the distributor ID automatically as an immutable internal key. Keep any business or external distributor code in a separate attribute.
-- Use the generated distributor ID plus a sanitized distributor name for the human-readable storage folder, subject to the File Storage API accepting nested paths.
+- Use the generated distributor ID plus a sanitized initial distributor name for the human-readable storage folder; nested paths are confirmed accepted and renaming does not move the folder.
 ## 7 External interfaces
 
 ### 7.1 File Storage API
@@ -271,8 +271,8 @@ The supplied API documentation identifies the IOD API Bridge Service, version 1.
 
 | Operation | Documented contract relevant to CSI |
 | --- | --- |
-| Upload | POST /api/v1/files/upload; multipart file; optional subDir; X-Bridge-Token, X-App-Code, X-App-Secret; API maximum 50 MB; CSI app maximum 10 MB; per-distributor csi folder format requires API confirmation. |
-| Manual SMB sync | POST /api/v1/files/sync-smb; X-Bridge-Token; syncs pending local fallback files to Synology SMB after connectivity returns. |
+| Upload | POST /api/v1/files/upload; multipart file; optional subDir; X-Bridge-Token, X-App-Code, X-App-Secret; API maximum 50 MB; CSI app maximum 10 MB; nested per-distributor csi folder format is confirmed accepted; success=true and data.fileId (UUID) confirm API acceptance. |
+| Manual SMB sync | POST /api/v1/files/sync-smb; X-Bridge-Token; documented provider operation, not called by CSI. SMB sync of retained files is scheduled automatically by the API. |
 | List | GET /api/v1/files; application-owned non-deleted files; page defaults to 0, size defaults to 20 and is capped at 100; optional thumbnail data. |
 | Download | GET /api/v1/files/stream/{fileId}; UUID file ID; returns binary stream; verifies calling-application ownership. |
 | Details | GET /api/v1/files/detail/{fileId}; metadata from trs_file_upload and Base64 thumbnail if available; verifies ownership. |
@@ -291,7 +291,7 @@ The API documentation lists 400, 401, 403, 404, and 500 outcomes for relevant en
 - The app shall keep an outbox or retry record for the PDF work so that accepted CSI data is not lost if the file API is unavailable.
 - The app shall call the email and file APIs only from the application server. Bridge token, app code, and app secret shall never be sent to the browser.
 - The app shall send invitation links and verification codes to the pre-verified PIC address by default, with manual link delivery available as a fallback.
-Open API behavior. The published documentation does not establish whether SMB synchronization also runs automatically, how callers inspect pending-sync status, which failures are retryable, whether upload accepts an idempotency key, whether nested subDir paths are accepted, or the email retry and duplicate-send behavior. The API team will confirm these details. The app requirements for durable status, retry, and reconciliation remain in force.
+Confirmed provider behavior: nested per-distributor subDir paths are accepted; upload acceptance is success=true with data.fileId (UUID); duplicate uploads are not currently handled by the API; SMB synchronization/retry is scheduled automatically by the API, with no manual sync needed from CSI. A valid acceptance response and file ID allow CSI to leave subsequent SMB work to the provider. A lost response or HTTP error must not be assumed to prove acceptance. Remaining details are caller-visible SMB status fields and email retry/duplicate-send/delivery behavior. Durable request status and conservative reconciliation remain required; no end-to-end duplicate-free upload guarantee is claimed.
 
 ### 7.3 User-facing interfaces
 
@@ -300,6 +300,8 @@ UI-001  [Proposed] The distributor form shall work on common desktop and mobile 
 UI-002  [Confirmed] English shall be the default language for the application, invite emails, distributor form, and generated PDF. Users shall be able to choose a configured translation where available. The initial additional languages and translated CSI templates will be defined after the approved form is supplied.
 
 ## 8 Deployment and operations
+
+Implementation addendum (2026-12-11): the user authorized an alternative Ubuntu VPS deployment alongside an existing application, with an isolated Node runtime, dedicated PostgreSQL roles/database, persistent private filesystem PDF storage, and `/CSI/` routing under the VPS hostname. See [VPS operations](docs/vps-deployment.md). The original company hosting profile below remains a future environment. Mail may be explicitly disabled until real delivery credentials are supplied; that limited mode blocks invitations/OTP creation and does not meet customer-flow acceptance.
 
 ### 8.1 Target environment
 
@@ -411,7 +413,7 @@ These criteria define observable outcomes for later implementation verification.
 - The distributor history report displays all accepted versions in order, including submission date, PIC, PDF status, and available PDFs.
 - The all-active-distributors report shows profile and latest CSI information, includes active distributors without CSI, and supports the agreed search, filters, and CSV/Excel export. Review status follows the Logistics-configured interval.
 - A temporary file API outage leaves the CSI committed, the link revoked, and PDF work visibly queued, retrying, sync-pending, or failed for reconciliation.
-- Each generated CSI PDF is limited to 10 MB and is placed in the distributor folder under csi when the API confirms that nested path format.
+- Each generated CSI PDF is limited to 10 MB and is placed in the confirmed nested distributor folder under csi.
 - The app is reachable at https://www.indofoodinternational.com/CSI/ through the company-managed public HTTPS entry point 24 hours a day, 7 days a week, with a provisional 99% monthly availability target. Application routes, static assets, staff login redirects, and generated invitation links work under /CSI/.
 - Unauthorized users cannot read reports or PDFs by changing IDs in a URL or API request.
 - Soft deletion preserves the record for authorized recovery. Permanent deletion cannot execute until the required approval is recorded.
@@ -426,14 +428,14 @@ The table records stakeholder decisions and the remaining inputs needed to compl
 
 | ID | Status | Agreed direction or remaining input |
 | --- | --- | --- |
-| OD-01 | Pending form | Provide the approved CSI form and PDF template. Then create a field matrix for labels, types, requiredness, validation, allowed values, conditional rules, editability, and PDF mapping. Version the form and preserve previous accepted CSI/PDF versions. Provide an anonymized completed example if available. |
+| OD-01 | Supplied and implemented; validation-policy/translation review remains | Format CSI New.xls supplies the fifteen-section Customer Shipment Instruction. The csi-excel-1 field mapping, typed persistence, input policy, choices, conditional T/T days, and PDF section order are documented in docs/csi-template.md. Retain supported sample-1 invitations and historical snapshots/PDFs. Additional translations and any refinements of app-selected requiredness remain open. |
 | OD-02 | Agreed | No distributor accounts. Logistics verifies and records the PIC email before link creation. Send a single-use code to that address after link opening; 10-minute validity, five attempts, and resend invalidates the prior code. This verifies mailbox access, not legal identity. |
 | OD-03 | Agreed | Use staff accounts stored in the application PostgreSQL database for the initial release. Login checks a unique login identifier and password against an active account using secure password-hash verification, with least-privilege roles. External identity-provider integration is not required. MFA is deferred from initial scope. Workflow approval settings shall have a two-stage minimum with different requester and approver; no self-approval. |
 | OD-04 | Agreed; API details pending | Send invite links and verification codes using the company Email Service API by default. Keep manual link delivery available as a fallback. Confirm email retry, duplicate-send, delivery-status, and audit-log behavior with the API team. |
 | OD-05 | Agreed | Link expiry choices: 1, 3, 7, 14, or 30 days; default 7 days. Store timestamps in UTC and display expiry to staff in Jakarta time. Replacing a link immediately revokes the previous unused link. |
 | OD-06 | Agreed | Authorized Logistics staff may issue an edit link for an active distributor. Prefill the latest accepted CSI; accepted updates create a new immutable version and PDF. |
-| OD-07 | Requirements agreed; API behavior pending | Maintain durable per-PDF processing and SMB sync status, retry temporary failures, retain returned file IDs, and prevent duplicate files using idempotency or reconciliation. API team to confirm automatic SMB sync, retry policy, idempotency, reconciliation, status visibility, and file-ID fields. |
-| OD-08 | Agreed; path format pending | Enforce a 10 MB app limit. Store each distributor’s PDFs under csi in a folder named from the generated distributor ID and sanitized distributor name. API team must confirm nested subDir support and permitted format; API documents a 50 MB maximum. |
+| OD-07 | Agreed; SMB status visibility pending | The API saves accepted files and schedules SMB synchronization/retry automatically; CSI does not trigger manual sync or re-upload to recover SMB failure. Provider duplicate prevention is absent. Keep durable request outcomes and conservative reconciliation for uncertain uploads. Upload acceptance is success=true with data.fileId (UUID); caller-visible SMB status fields remain unconfirmed. |
+| OD-08 | Agreed; path support confirmed | Enforce a 10 MB app limit. Store each distributor’s PDFs under csi in a folder named from the generated distributor ID and sanitized initial distributor name; preserve the folder on renaming. Nested subDir support and the proposed format are accepted. API documents a 50 MB maximum. |
 | OD-09 | Agreed | Use PostgreSQL for the first release; MySQL runtime support is not required. |
 | OD-10 | Agreed | Provide per-distributor CSI history and an all-active-distributor report. Include agreed profile, latest CSI, PIC, PDF status, review status, search/filter, and CSV/Excel export fields. PDFs remain internal to authorized Logistics users. Logistics configures the review interval in a settings menu. |
 | OD-11 | Agreed; database only | Nightly automatic database dumps; retain 30 daily and 12 monthly copies; RPO 24 hours; RTO one business day; test database restore quarterly. PDF storage recovery is outside current scope. |

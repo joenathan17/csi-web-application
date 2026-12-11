@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import PDFDocument from 'pdfkit';
 import type { AppConfig } from './config.ts';
-import type { FormField } from '../shared/form.ts';
+import {renderShipmentPdf,type PdfSubmission} from './shipment-pdf.ts';
 
 export interface EmailMessage { to:string; subject:string; text:string; purpose:'invitation'|'verification'; }
 export interface StoredFile { fileId:string; filePath:string|null; size:number; sha256:string; smbStatus:'not_applicable'|'unknown' }
@@ -34,6 +34,7 @@ async function request(config:AppConfig,route:string,init:RequestInit):Promise<R
 export function createIntegrations(config:AppConfig) {
   return {
     async sendEmail(id:string,message:EmailMessage):Promise<void> {
+      if(config.emailDriver==='disabled')throw new IntegrationError('EMAIL_NOT_CONFIGURED');
       if (config.emailDriver==='local') {
         await mkdir(config.emailDirectory,{ recursive:true });
         await writeFile(scopedPath(config.emailDirectory,`${id}.json`),JSON.stringify({ id,createdAt:new Date().toISOString(),...message }),{ mode:0o600 });
@@ -50,7 +51,7 @@ export function createIntegrations(config:AppConfig) {
       if (bytes.subarray(0,5).toString()!=='%PDF-') throw new IntegrationError('INVALID_PDF');
       if (!/^[a-zA-Z0-9_-]+$/.test(folder) || !/^[0-9a-f-]{36}$/.test(submissionId)) throw new IntegrationError('UNSAFE_STORAGE_PATH');
       const sha256=hash(bytes);
-      if (config.storageDriver==='local') {
+      if (config.storageDriver==='local'||config.storageDriver==='filesystem') {
         const filePath=`csi/${folder}/${submissionId}.pdf`;
         const target=scopedPath(config.storageDirectory,filePath);
         await mkdir(path.dirname(target),{recursive:true});
@@ -65,12 +66,13 @@ export function createIntegrations(config:AppConfig) {
       const response=await request(config,`/api/v1/files/upload?subDir=${encodeURIComponent(subDir)}`,{method:'POST',body:form});
       let data:unknown;
       try { data=await response.json(); } catch { throw new IntegrationError('IOD_UPLOAD_RESPONSE_UNKNOWN',true); }
+      if(!data||typeof data!=='object'||(data as {success?:boolean}).success!==true)throw new IntegrationError('IOD_UPLOAD_NOT_ACCEPTED',true);
       for (const key of config.iodUploadIdPath.split('.')) data=data && typeof data==='object'?(data as Record<string,unknown>)[key]:undefined;
-      if (typeof data!=='string' || !/^[0-9a-f-]{36}$/i.test(data)) throw new IntegrationError('IOD_FILE_ID_UNCONFIRMED',true);
+      if (typeof data!=='string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(data)) throw new IntegrationError('IOD_FILE_ID_UNCONFIRMED',true);
       return {fileId:data,filePath:null,size:bytes.length,sha256,smbStatus:'unknown'};
     },
     async readPdf(file:{storage_driver:string;file_path:string|null;file_id:string}):Promise<Buffer> {
-      if (file.storage_driver==='local' && file.file_path) return readFile(scopedPath(config.storageDirectory,file.file_path));
+      if ((file.storage_driver==='local'||file.storage_driver==='filesystem') && file.file_path) return readFile(scopedPath(config.storageDirectory,file.file_path));
       const response=await request(config,`/api/v1/files/stream/${encodeURIComponent(file.file_id)}`,{method:'GET'});
       const size=Number(response.headers.get('content-length'));
       if (size>10*1024*1024) throw new IntegrationError('PDF_SIZE_EXCEEDED');
@@ -82,13 +84,14 @@ export function createIntegrations(config:AppConfig) {
       return bytes;
     },
     async deletePdf(file:{storage_driver:string;file_path:string|null;file_id:string}):Promise<void> {
-      if(file.storage_driver==='local' && file.file_path) { await rm(scopedPath(config.storageDirectory,file.file_path),{force:true}); return; }
+      if((file.storage_driver==='local'||file.storage_driver==='filesystem') && file.file_path) { await rm(scopedPath(config.storageDirectory,file.file_path),{force:true}); return; }
       try{await request(config,`/api/v1/files/${encodeURIComponent(file.file_id)}?permanent=true`,{method:'DELETE'});}
       catch(error){if(!(error instanceof IntegrationError) || error.code!=='IOD_HTTP_404')throw error;}
     },
   };
 }
-export async function renderPdf(config:AppConfig,submission:{reference:string;version:number;submitted_at:string|Date;form_snapshot:{fields:FormField[]};answers:Record<string,unknown>}):Promise<Buffer> {
+export async function renderPdf(config:AppConfig,submission:PdfSubmission):Promise<Buffer> {
+  if(submission.form_snapshot.layout==='shipment-instruction-1')return renderShipmentPdf(config,submission);
   const document=new PDFDocument({size:'A4',margin:48,bufferPages:true,info:{Title:`CSI ${submission.reference}`,Author:'Logistics'}});
   const chunks:Buffer[]=[];
   const done=new Promise<Buffer>((resolve,reject)=>{document.on('data',chunk=>chunks.push(chunk as Buffer));document.on('end',()=>resolve(Buffer.concat(chunks)));document.on('error',reject);});

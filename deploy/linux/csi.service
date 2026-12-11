@@ -1,0 +1,31 @@
+[Unit]
+Description=CSI Logistics web application
+After=network-online.target postgresql.service
+Wants=network-online.target postgresql.service
+
+[Service]
+Type=simple
+User=csi
+Group=csi
+WorkingDirectory=/opt/apps/csi/app
+EnvironmentFile=/etc/apps/csi/app.env
+ExecStart=/opt/apps/csi/runtime/current/bin/node /opt/apps/csi/app/dist/server/index.js
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=45
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/apps/csi/data
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=csi
+
+[Install]
+WantedBy=multi-user.target

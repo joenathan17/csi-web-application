@@ -9,9 +9,9 @@ import { createAccess,checkOrigin,setSessionCookie,cookieOptions,userView } from
 import { secret,digest,hashPassword,verifyPassword,otpDigest,AppError,invalidLink } from './security.ts';
 import { recordAudit } from './audit.ts';
 import { createDistributorServices,lockDistributor,revokeInvitations,issueCode } from './distributors.ts';
-import { FORM_SNAPSHOT,ROLES } from '../shared/form.ts';
+import {formForVersion,prefillForm,ROLES} from '../shared/form.ts';
 import { createIntegrations,scopedPath,IntegrationError } from './integrations.ts';
-import { exportRows,ACTIVE_COLUMNS,HISTORY_COLUMNS } from './reports.ts';
+import {exportRows,withFormAnswers,ACTIVE_COLUMNS,HISTORY_COLUMNS} from './reports.ts';
 import { createHash } from 'node:crypto';
 import { numberingStatus,initializeNumbering,MAX_DISTRIBUTOR_NUMBER } from './numbering.ts';
 import { usernameSchema } from './usernames.ts';
@@ -45,11 +45,11 @@ export async function registerRoutes(app:FastifyInstance,database:Database,confi
       await recordAudit(client,{actorKind:'staff',actorId:row.id,action:'staff.signed_in',entityType:'staff_user',entityId:row.id});
     });
     setSessionCookie(reply,config,'csi_staff',token,8*3600);
-    return{user:userView(row),csrf,development:!config.production,localEmail:config.emailDriver==='local'};
+    return{user:userView(row),csrf,development:!config.production,localEmail:config.emailDriver==='local',emailAvailable:config.emailDriver!=='disabled'};
   });
   app.get(`${p}/auth/me`,async request=>{
     const session=await access.staff(request);
-    return{...session,development:!config.production,localEmail:config.emailDriver==='local'};
+    return{...session,development:!config.production,localEmail:config.emailDriver==='local',emailAvailable:config.emailDriver!=='disabled'};
   });
   app.post(`${p}/auth/logout`,async(request,reply)=>{
     const session=await access.staff(request);
@@ -131,13 +131,17 @@ export async function registerRoutes(app:FastifyInstance,database:Database,confi
   app.get(`${p}/reports/active/export`,async(request,reply)=>{
     await access.staff(request);const query=request.query as Record<string,unknown>;const format=z.enum(['csv','xlsx']).parse(query.format??'csv');
     const result=await distributorList(query,true,true);
-    const rows=result.rows.map(row=>({...row,submitted_at:row.submitted_at?new Date(row.submitted_at).toISOString():''}));
-    return reply.type(format==='csv'?'text/csv; charset=utf-8':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet').header('Content-Disposition',`attachment; filename="active-distributors.${format}"`).send(await exportRows(format,ACTIVE_COLUMNS,rows));
+    const snapshots=(await database.query('SELECT id,answers,form_snapshot FROM csi_submissions WHERE id=ANY($1::uuid[])',[result.rows.map(row=>row.submission_id).filter(Boolean)])).rows;
+    const byId=new Map(snapshots.map(row=>[row.id,row]));
+    const rows=result.rows.map(row=>({...row,...(byId.get(row.submission_id)??{}),id:row.id,submitted_at:row.submitted_at?new Date(row.submitted_at).toISOString():''}));
+    const exported=withFormAnswers(ACTIVE_COLUMNS,rows);
+    return reply.type(format==='csv'?'text/csv; charset=utf-8':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet').header('Content-Disposition',`attachment; filename="active-distributors.${format}"`).send(await exportRows(format,exported.columns,exported.rows));
   });
   app.get(`${p}/distributors/:id/history/export`,async(request,reply)=>{
     await access.staff(request);const id=idOf(request.params);const format=z.enum(['csv','xlsx']).parse((request.query as {format?:string}).format??'csv');
-    const rows=(await database.query(`SELECT s.reference,s.version,s.submitted_at,s.pic_name,s.pic_email,p.status pdf_status FROM csi_submissions s LEFT JOIN generated_documents p ON p.submission_id=s.id WHERE s.distributor_id=$1 ORDER BY s.version`,[id])).rows.map(row=>({...row,submitted_at:new Date(row.submitted_at).toISOString()}));
-    return reply.type(format==='csv'?'text/csv; charset=utf-8':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet').header('Content-Disposition',`attachment; filename="distributor-history.${format}"`).send(await exportRows(format,HISTORY_COLUMNS,rows));
+    const rows=(await database.query(`SELECT s.reference,s.version,s.submitted_at,s.pic_name,s.pic_email,s.form_snapshot,s.answers,p.status pdf_status FROM csi_submissions s LEFT JOIN generated_documents p ON p.submission_id=s.id WHERE s.distributor_id=$1 ORDER BY s.version`,[id])).rows.map(row=>({...row,submitted_at:new Date(row.submitted_at).toISOString()}));
+    const exported=withFormAnswers(HISTORY_COLUMNS,rows);
+    return reply.type(format==='csv'?'text/csv; charset=utf-8':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet').header('Content-Disposition',`attachment; filename="distributor-history.${format}"`).send(await exportRows(format,exported.columns,exported.rows));
   });
   app.get(`${p}/submissions/:id/pdf`,async(request,reply)=>{
     await access.staff(request);const id=idOf(request.params);
@@ -247,7 +251,7 @@ export async function registerRoutes(app:FastifyInstance,database:Database,confi
         const files=(await client.query(`SELECT p.* FROM generated_documents p JOIN csi_submissions s ON s.id=p.submission_id WHERE s.distributor_id=$1`,[distributor.id])).rows;
         for(const file of files){
           if(file.file_id)await integrations.deletePdf(file);
-          else if(config.storageDriver==='local')await integrations.deletePdf({storage_driver:'local',file_id:file.submission_id,file_path:`csi/${distributor.storage_folder}/${file.submission_id}.pdf`});
+          else if(config.storageDriver==='local'||config.storageDriver==='filesystem')await integrations.deletePdf({storage_driver:config.storageDriver,file_id:file.submission_id,file_path:`csi/${distributor.storage_folder}/${file.submission_id}.pdf`});
         }
         if(config.emailDriver==='local')for(const job of jobs.filter(job=>job.kind==='email'))await rm(scopedPath(config.emailDirectory,`${job.id}.json`),{force:true});
         await client.query('DELETE FROM distributors WHERE id=$1',[distributor.id]);
@@ -282,9 +286,10 @@ export async function registerRoutes(app:FastifyInstance,database:Database,confi
     if(!session.verified_at)return{stage:'verification',maskedEmail,csrf:session.csrf_token};
     const distributor=(await database.query('SELECT * FROM distributors WHERE id=$1',[session.distributor_id])).rows[0];
     const previous=(await database.query('SELECT answers FROM csi_submissions WHERE distributor_id=$1 ORDER BY version DESC LIMIT 1',[session.distributor_id])).rows[0];
-    const answers={companyName:distributor.name,country:distributor.country,address:distributor.address,picName:distributor.pic_name,picEmail:session.email,picPhone:distributor.pic_phone,portOfDischarge:'',incoterm:'FOB',shippingInstructions:'',...previous?.answers,confirmed:false};
-    answers.picEmail=session.email;
-    return{stage:'form',form:FORM_SNAPSHOT,answers,csrf:session.csrf_token,expiresAt:session.invitation_expires};
+    const form=formForVersion(session.form_version);
+    if(!form)throw new AppError(409,'FORM_VERSION_UNAVAILABLE','Please ask Logistics for a new invitation.');
+    const answers=prefillForm(session.form_version,distributor,previous?.answers,session.email);
+    return{stage:'form',form:form.snapshot,answers,csrf:session.csrf_token,expiresAt:session.invitation_expires};
   });
   app.post(`${p}/public/code/resend`,{config:{rateLimit:{max:3,timeWindow:'10 minutes'}}},async request=>{
     const session=await access.publicSession(request);

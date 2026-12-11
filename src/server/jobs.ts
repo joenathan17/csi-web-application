@@ -19,7 +19,7 @@ export function createWorker(database:Database,config:AppConfig,logger:Logger) {
     try {
       if(Date.now()-lastRecovery>60000) {
         // Repeat recovery: a job interrupted just before restart may not yet be stale at startup.
-        await database.query(`UPDATE outbox_jobs SET status=CASE WHEN (kind='pdf' AND $1='local') OR (kind='email' AND $2='local') THEN 'queued' ELSE 'uncertain' END,error_code='WORKER_INTERRUPTED' WHERE status='processing' AND started_at<now()-interval '5 minutes'`,[config.storageDriver,config.emailDriver]);
+        await database.query(`UPDATE outbox_jobs SET status=CASE WHEN (kind='pdf' AND $1 IN ('local','filesystem')) OR (kind='email' AND $2='local') THEN 'queued' ELSE 'uncertain' END,error_code='WORKER_INTERRUPTED' WHERE status='processing' AND started_at<now()-interval '5 minutes'`,[config.storageDriver,config.emailDriver]);
         await database.query(`UPDATE generated_documents p SET status=j.status,error_code='WORKER_INTERRUPTED',updated_at=now() FROM outbox_jobs j WHERE j.source_id=p.submission_id AND j.kind='pdf' AND j.status IN ('queued','uncertain') AND p.status='processing'`);
         await database.query('DELETE FROM staff_sessions WHERE expires_at<now()');
         await database.query('DELETE FROM public_sessions WHERE expires_at<now()');
@@ -51,7 +51,7 @@ export function createWorker(database:Database,config:AppConfig,logger:Logger) {
       } catch(error) {
         const code=error instanceof IntegrationError?error.code:'PROCESSING_FAILED';
         const uncertain=error instanceof IntegrationError && error.uncertain;
-        const remote=job.kind==='email'?config.emailDriver==='iod':config.storageDriver==='iod';
+        const remote=job.kind==='email'?config.emailDriver!=='local':config.storageDriver==='iod';
         const retry=!uncertain && !remote && job.attempts+1<5;
         const state=uncertain?'uncertain':retry?'queued':'failed';
         await database.query(`UPDATE outbox_jobs SET status=$2,error_code=$3,next_attempt_at=now()+($4*interval '1 second') WHERE id=$1`,[job.id,state,code,Math.min(3600,15*2**job.attempts)]);

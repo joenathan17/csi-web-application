@@ -31,16 +31,21 @@ test('storage paths reject traversal and absolute paths',()=>{
 });
 test('IOD adapter follows documented request DTOs and treats ambiguous writes as uncertain',async()=>{
   const original=globalThis.fetch;const calls=[];const id=randomUUID();
-  const config={emailDriver:'iod',storageDriver:'iod',iodBaseUrl:'https://provider.example',iodAppCode:'test',iodAppSecret:'fake',iodBridgeToken:'fake',iodNestedPaths:false,iodUploadIdPath:'data.fileId'};
+  const config={emailDriver:'iod',storageDriver:'iod',iodBaseUrl:'https://provider.example',iodAppCode:'test',iodAppSecret:'fake',iodBridgeToken:'fake',iodNestedPaths:true,iodUploadIdPath:'data.fileId'};
   try{
     globalThis.fetch=async(url,options)=>{calls.push({url,options});return Response.json({success:true,data:{fileId:id}});};
     const adapter=createIntegrations(config);
     await adapter.sendEmail(randomUUID(),{to:'pic@example.com',subject:'Test',text:'Test message',purpose:'invitation'});
     assert.deepEqual(JSON.parse(calls[0].options.body),{to:['pic@example.com'],subject:'Test',body:'Test message',isHtml:false});
     const result=await adapter.storePdf(randomUUID(),'safe-folder',Buffer.from('%PDF-test'));
-    assert.equal(result.fileId,id);assert.equal(result.smbStatus,'unknown');assert.match(calls[1].url,/upload\?subDir=csi$/);
+    assert.equal(result.fileId,id);assert.equal(result.smbStatus,'unknown');assert.equal(new URL(calls[1].url).searchParams.get('subDir'),'csi/safe-folder');
     assert.deepEqual([...calls[1].options.body.keys()],['file']);
+    assert.equal(calls.length,2,'An accepted upload must not trigger SMB sync or another upload');
+    globalThis.fetch=async()=>Response.json({success:false,data:{fileId:id}});
+    await assert.rejects(adapter.storePdf(randomUUID(),'safe',Buffer.from('%PDF-test')),error=>error.code==='IOD_UPLOAD_NOT_ACCEPTED'&&error.uncertain);
     globalThis.fetch=async()=>Response.json({success:true,data:{unconfirmedId:id}});
+    await assert.rejects(adapter.storePdf(randomUUID(),'safe',Buffer.from('%PDF-test')),error=>error.code==='IOD_FILE_ID_UNCONFIRMED'&&error.uncertain);
+    globalThis.fetch=async()=>Response.json({success:true,data:{fileId:'-'.repeat(36)}});
     await assert.rejects(adapter.storePdf(randomUUID(),'safe',Buffer.from('%PDF-test')),error=>error.code==='IOD_FILE_ID_UNCONFIRMED'&&error.uncertain);
     globalThis.fetch=async()=>{throw new Error('timeout');};
     await assert.rejects(adapter.sendEmail(randomUUID(),{to:'pic@example.com',subject:'Test',text:'Test',purpose:'verification'}),error=>error.uncertain);

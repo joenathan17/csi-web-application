@@ -1,0 +1,10 @@
+dialog.app-dialog{--modal-rise:20px;--modal-scale:.94;border-radius:20px;transform-origin:50% 65%;overscroll-behavior:contain}
+.app-dialog::backdrop{background:#102d4b75;backdrop-filter:blur(4px)}
+.app-dialog[data-phase=opening]::backdrop{animation:modal-backdrop-in 320ms ease-out both}
+.app-dialog[data-phase=closing]::backdrop{animation:modal-backdrop-out 220ms ease-in both}
+.app-dialog .modal-heading{align-items:flex-start}
+.app-dialog .modal-heading>.icon-button{flex-shrink:0}
+@keyframes modal-backdrop-in{from{opacity:0}to{opacity:1}}
+@keyframes modal-backdrop-out{from{opacity:1}to{opacity:0}}
+@media(max-width:720px){dialog.app-dialog,dialog.app-dialog.release-dialog{--modal-rise:44px;--modal-scale:.96;width:calc(100% - 24px);max-height:calc(100dvh - 32px);margin:auto auto max(12px,env(safe-area-inset-bottom));border-radius:22px;transform-origin:50% 100%}}
+@media(prefers-reduced-motion:reduce){.app-dialog::backdrop{animation:none!important}}

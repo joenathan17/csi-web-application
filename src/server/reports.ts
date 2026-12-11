@@ -1,4 +1,18 @@
 import ExcelJS from 'exceljs';
+import {formatAnswer,type FormField} from '../shared/form.ts';
+export function withFormAnswers(columns:{key:string;label:string}[],rows:Record<string,any>[]){
+  const result=[...columns],seen=new Set<string>();
+  const expanded=rows.map(row=>{
+    const values={...row};
+    for(const field of row.form_snapshot?.fields??[] as FormField[]){
+      const key=`answer:${row.form_snapshot.version}:${field.key}`;
+      if(!seen.has(key)){seen.add(key);result.push({key,label:`${row.form_snapshot.version} / ${field.section} / ${field.label}`});}
+      values[key]=formatAnswer(row.answers?.[field.key]);
+    }
+    return values;
+  });
+  return{columns:result,rows:expanded};
+}
 export const csvCell=(value:unknown):string=>{
   let text=value==null?'':String(value);
   if(/^\s*[=+@\-]|^[\t\r\n]/.test(text)) text=`'${text}`;

@@ -36,7 +36,7 @@ try{
   }
   else{
     const hash=await hashPassword(password);
-    if(output){await mkdir(path.dirname(output),{recursive:true});await writeFile(output,`CSI local development login\n\nURL: http://127.0.0.1:3000/CSI/\nUsername: ${username}\nEmail: ${email}\nPassword: ${password}\n\nChange the password through your account menu after signing in.\n`,{mode:0o600,flag:'wx'});}
+    if(output){await mkdir(path.dirname(output),{recursive:true});await writeFile(output,`CSI staff login\n\nURL: ${process.env.PUBLIC_BASE_URL??'http://127.0.0.1:3000/CSI/'}\nUsername: ${username}\nEmail: ${email}\nPassword: ${password}\n\nChange the password through your account menu after signing in.\n`,{mode:0o600,flag:'wx'});}
     await pool.query('INSERT INTO staff_users(id,username,email,display_name,password_hash,role) VALUES($1,$2,$3,$4,$5,$6)',[randomUUID(),username,email,displayName,hash,role]);
     console.log(output?'Staff account created. Credentials were saved privately; no password was printed.':'Staff account created using the supplied password.');
   }

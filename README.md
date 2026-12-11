@@ -1,6 +1,6 @@
 # Customer Shipping Information application
 
-CSI is a working local web application for Logistics: database-backed staff access, distributor management, verified invitations, a versioned sample CSI form, PDF processing, reports, and separate deletion approval. See [project status](./docs/project-status.md) for implemented behavior and remaining external dependencies.
+CSI is a working local web application for Logistics: database-backed staff access, distributor management, verified invitations, the supplied Customer Shipment Instruction form, versioned PDFs, reports, and separate deletion approval. See [project status](./docs/project-status.md) for implemented behavior and remaining external dependencies, and [template mapping](./docs/csi-template.md) for the fifteen shipment sections.
 
 Staff tables adapt to the available space: wider views show columns, while smaller windows, mobile displays, and zoomed layouts show labeled cards with the same values and actions.
 
@@ -21,11 +21,11 @@ Administrators assign usernames when adding staff accounts and can update them t
 
 Before creating new distributors, an administrator enters the **last distributor number from the existing app** in **Settings → Distributor numbering**. CSI then assigns the next number on creation, displayed with at least three digits. Enter `7` to start at `008`, or `0` to start at `001`. Initialize this only with the confirmed real value; it cannot be reset. Use each assigned number when creating that distributor in the existing app. Assigned numbers remain reserved after deletion.
 
-To explore the app, `npm.cmd run demo:seed` adds four sample distributors labeled `DEMO-001` through `DEMO-004`. The development-mail screen shows invitation and code previews to authorized staff; nothing is sent to a real mailbox with the local adapter. Open an invitation in a separate tab, read its code in development mail, complete the sample form, and refresh the distributor history for the PDF.
+To explore the app, `npm.cmd run demo:seed` adds four sample distributors labeled `DEMO-001` through `DEMO-004`. The development-mail screen shows invitation and code previews to authorized staff; nothing is sent to a real mailbox with the local adapter. Open an invitation in a separate tab, read its code in development mail, complete the shipment form, and refresh the distributor history for the PDF. Earlier sample invitations still open their original version.
 
 ## Installed environment
 
-The runtimes are installed locally in this project; no Windows services, machine-wide packages, or production infrastructure are changed.
+The following runtimes are installed locally for Windows development. The separate authorized Ubuntu deployment is documented in [VPS operations](./docs/vps-deployment.md), including its environment comparison, private storage, service, and suggested public URL.
 
 | Component | Installed version / purpose |
 | --- | --- |
@@ -76,7 +76,7 @@ The database runs as a user process, not an automatically starting Windows servi
 
 Connection settings and the generated application password are in the ignored local `.env` file. Do not commit or share it. Local PostgreSQL administrator credentials are in `.local/postgres-admin.credential.xml`, encrypted using Windows DPAPI for the current Windows user. The initializer preserves an existing `.env` and never replaces an existing cluster. The database data is in `.local/pgdata`; keep it when cleaning build outputs.
 
-The working local adapters store generated PDFs in `.local/files` and private email previews in `.local/mail`. The encrypted outbox uses a key generated once in `.local/app-encryption-key` for development. Preserve this key with the database; losing it prevents delivery of pending encrypted emails. Production requires a separately protected `APP_ENCRYPTION_KEY` and configured IOD adapters; company API credentials remain blank until supplied.
+The working local adapters store generated PDFs in `.local/files` and private email previews in `.local/mail`. The encrypted outbox uses a key generated once in `.local/app-encryption-key` for development. Preserve this key with the database; losing it prevents delivery of pending encrypted emails. Production requires a separately protected `APP_ENCRYPTION_KEY` and either IOD or explicit private filesystem storage. Without mail credentials, `EMAIL_DRIVER=disabled` blocks invitations and codes instead of creating production previews. Company API credentials remain blank until supplied.
 
 ## Reinitialize configuration only when needed
 
@@ -86,7 +86,7 @@ The installation already initializes the development database. To rerun the idem
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/Initialize-Database.ps1
 ```
 
-Do not copy local development credentials into production. Production will use a separate PostgreSQL server and `https://www.indofoodinternational.com/CSI/`; its infrastructure and certificates are managed outside this project.
+Do not copy local development credentials into production. The original company profile uses a separate PostgreSQL server and `https://www.indofoodinternational.com/CSI/`, with infrastructure and certificates managed outside this project. The authorized VPS profile has separate PostgreSQL roles/database on the existing host and preserves `/CSI/` under its own public URL.
 
 ## Version control, logs, and agent skills
 

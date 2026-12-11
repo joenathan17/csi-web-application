@@ -1,9 +1,11 @@
 import pg from 'pg';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
+import {existsSync} from 'node:fs';
 
 console.log(`Node.js: ${process.version}`);
-const npm = path.join(path.dirname(process.execPath), 'node_modules/npm/bin/npm-cli.js');
+const npm = [path.join(path.dirname(process.execPath),'node_modules/npm/bin/npm-cli.js'),path.resolve(path.dirname(process.execPath),'../lib/node_modules/npm/bin/npm-cli.js')].find(file=>existsSync(file));
+if(!npm)throw new Error('npm was not found beside the selected Node runtime');
 console.log(`npm: ${execFileSync(process.execPath, [npm, '--version'], { encoding: 'utf8' }).trim()}`);
 if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL is missing from .env');
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, connectionTimeoutMillis: 5000 });

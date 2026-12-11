@@ -1,6 +1,6 @@
 {
   "name": "csi-web-application",
-  "version": "0.2.6",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "description": "Customer Shipping Information application for Logistics",
@@ -21,7 +21,7 @@
     "user:create": "node --env-file=.env scripts/create-user.mjs",
     "demo:seed": "node --env-file=.env scripts/seed-demo.mjs",
     "typecheck": "tsc --noEmit",
-    "test": "node --test tests/logging.test.mjs tests/audit.test.mjs tests/project-maintenance.test.mjs tests/application.test.mjs",
+    "test": "node --test tests/logging.test.mjs tests/audit.test.mjs tests/project-maintenance.test.mjs tests/application.test.mjs tests/activity.test.mjs tests/forms.test.mjs tests/deployment.test.mjs",
     "test:db": "node --env-file=.env --test tests/audit.db.test.mjs tests/application.db.test.mjs tests/usernames.db.test.mjs",
     "test:browser": "node --env-file=.env --test tests/browser.test.mjs",
     "check": "npm run typecheck && npm test && npm run project:check",

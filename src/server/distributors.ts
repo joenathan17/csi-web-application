@@ -8,7 +8,8 @@ import { recordAudit } from './audit.ts';
 import { queueEmail } from './jobs.ts';
 import { allocateDistributorCode } from './numbering.ts';
 import { AppError,secret,digest,otpDigest,invalidLink } from './security.ts';
-import { csiFormSchema,FORM_VERSION,FORM_SNAPSHOT,type StaffUser } from '../shared/form.ts';
+import {formForVersion,FORM_VERSION,type StaffUser} from '../shared/form.ts';
+import {saveShipmentDetails} from './shipment-data.ts';
 
 export const distributorSchema=z.object({
   name:z.string().trim().min(2).max(180),country:z.string().trim().min(2).max(100),externalCode:z.string().trim().max(100).optional(),
@@ -26,6 +27,7 @@ export async function revokeInvitations(client:PoolClient,distributorId:string):
   await client.query(`UPDATE outbox_jobs SET status='cancelled',encrypted_payload=NULL WHERE distributor_id=$1 AND kind='email' AND status='queued'`,[distributorId]);
 }
 export async function issueCode(client:PoolClient,config:AppConfig,invitation:Record<string,any>,force=false):Promise<void> {
+  if(config.emailDriver==='disabled')throw new AppError(503,'EMAIL_NOT_CONFIGURED','Email delivery is not configured. Please contact Logistics.');
   if(!force && invitation.otp_sent_at && Date.now()-new Date(invitation.otp_sent_at).getTime()<60000) throw new AppError(429,'CODE_COOLDOWN','Please wait one minute before requesting another code.');
   if(invitation.otp_requests>=20) throw new AppError(429,'CODE_LIMIT','Please ask Logistics for a new invitation.');
   const code=String(randomInt(0,1_000_000)).padStart(6,'0');
@@ -58,6 +60,7 @@ export function createDistributorServices(database:Database,config:AppConfig) {
       });
     },
     async invite(id:string,input:unknown,user:StaffUser) {
+      if(config.emailDriver==='disabled')throw new AppError(503,'EMAIL_NOT_CONFIGURED','Email delivery must be configured before distributor invitations can be created.');
       const body=z.object({days:z.union([z.literal(1),z.literal(3),z.literal(7),z.literal(14),z.literal(30)]).default(7),method:z.enum(['email','manual']).default('email')}).strict().parse(input);
       return transaction(database,async client=>{
         const distributor=await lockDistributor(client,id);
@@ -79,7 +82,7 @@ export function createDistributorServices(database:Database,config:AppConfig) {
         const distributor=await lockDistributor(client,initial.distributor_id,true);
         const invitation=(await client.query('SELECT * FROM invitations WHERE token_hash=$1 FOR UPDATE',[digest(token)])).rows[0];
         if(!invitation || invitation.state!=='active' || new Date(invitation.expires_at)<=new Date() || distributor.status!=='active' || distributor.deleted_at) throw invalidLink();
-        if(invitation.form_version!==FORM_VERSION) throw new AppError(409,'FORM_VERSION_UNAVAILABLE','Please ask Logistics to replace this invitation for the current form.');
+        if(!formForVersion(invitation.form_version)) throw new AppError(409,'FORM_VERSION_UNAVAILABLE','Please ask Logistics to replace this invitation for the current form.');
         const tokenValue=secret(),csrf=secret();
         const expiry=new Date(Math.min(Date.now()+30*60000,new Date(invitation.expires_at).getTime()));
         await client.query(`INSERT INTO public_sessions(id,invitation_id,secret_hash,csrf_token,expires_at) VALUES($1,$2,$3,$4,$5)`,[randomUUID(),invitation.id,digest(tokenValue),csrf,expiry]);
@@ -89,19 +92,23 @@ export function createDistributorServices(database:Database,config:AppConfig) {
       });
     },
     async submit(publicSession:Record<string,any>,input:unknown) {
-      const answers=csiFormSchema.parse(input);
       return transaction(database,async client=>{
         const distributor=await lockDistributor(client,publicSession.distributor_id);
         const invitation=(await client.query('SELECT * FROM invitations WHERE id=$1 FOR UPDATE',[publicSession.invitation_id])).rows[0];
         const session=(await client.query('SELECT * FROM public_sessions WHERE id=$1 AND expires_at>now()',[publicSession.id])).rows[0];
         if(!session?.verified_at || invitation?.state!=='active' || new Date(invitation.expires_at)<=new Date() || distributor.status!=='active') throw invalidLink();
+        const form=formForVersion(invitation.form_version);
+        if(!form)throw new AppError(409,'FORM_VERSION_UNAVAILABLE','Please ask Logistics for a new invitation.');
+        const answers=form.schema.parse(input);
         if(answers.picEmail!==invitation.email) throw new AppError(400,'VERIFIED_EMAIL_MISMATCH','The verified email address cannot be changed through this form.');
         const version=Number((await client.query('SELECT COALESCE(max(version),0)+1 version FROM csi_submissions WHERE distributor_id=$1',[distributor.id])).rows[0].version);
         const id=randomUUID(),reference=`CSI-${id.replaceAll('-','').slice(0,12).toUpperCase()}`;
         await client.query(`INSERT INTO csi_submissions(id,reference,distributor_id,invitation_id,version,form_version,form_snapshot,answers,company_name,country,pic_name,pic_email,port_of_discharge)
-          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,[id,reference,distributor.id,invitation.id,version,FORM_VERSION,JSON.stringify(FORM_SNAPSHOT),JSON.stringify(answers),answers.companyName,answers.country,answers.picName,answers.picEmail,answers.portOfDischarge]);
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,[id,reference,distributor.id,invitation.id,version,invitation.form_version,JSON.stringify(form.snapshot),JSON.stringify(answers),answers.companyName,answers.country,answers.picName,answers.picEmail,answers.portOfDischarge]);
+        if(invitation.form_version===FORM_VERSION)await saveShipmentDetails(client,id,answers);
         await client.query(`UPDATE invitations SET state='used',used_at=now(),otp_hash=NULL WHERE id=$1`,[invitation.id]);
-        await client.query(`UPDATE distributors SET name=$2,country=$3,address=$4,pic_name=$5,pic_phone=$6,updated_at=now() WHERE id=$1`,[distributor.id,answers.companyName,answers.country,answers.address,answers.picName,answers.picPhone]);
+        const address=invitation.form_version===FORM_VERSION?['consigneeBuildingStreet','consigneeDistrict','consigneeCityState','consigneePostalCountry'].map(key=>answers[key]).filter(Boolean).join('\n'):answers.address;
+        await client.query(`UPDATE distributors SET name=$2,country=$3,address=$4,pic_name=$5,pic_phone=$6,updated_at=now() WHERE id=$1`,[distributor.id,answers.companyName,answers.country,address,answers.picName,answers.picPhone]);
         await client.query('INSERT INTO generated_documents(submission_id) VALUES($1)',[id]);
         await client.query(`INSERT INTO outbox_jobs(id,kind,source_id,distributor_id,deduplication_key) VALUES($1,'pdf',$2,$3,$4)`,[randomUUID(),id,distributor.id,`pdf:${id}`]);
         await recordAudit(client,{actorKind:'public',action:'csi.submitted',entityType:'submission',entityId:id,context:{submissionVersion:version,outcome:'succeeded'}});

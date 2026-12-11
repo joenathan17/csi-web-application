@@ -9,6 +9,8 @@ import {loadConfig} from '../src/server/config.ts';
 import {hashPassword,decrypt} from '../src/server/security.ts';
 import {createWorker} from '../src/server/jobs.ts';
 import {createApplicationLogger} from '../src/server/logging.ts';
+import {shipmentAnswers} from './fixtures/shipment.mjs';
+import {FORM_VERSION} from '../src/shared/form.ts';
 
 test('CSI application enforces access, immutable history, recoverable processing, and separate approval',async t=>{
   if(process.env.NODE_ENV==='production')throw new Error('Application fixtures require a development database');
@@ -19,7 +21,7 @@ test('CSI application enforces access, immutable history, recoverable processing
   let instance;
   try{
     await adminPool.query(`CREATE SCHEMA "${schema}"`);
-    for(const file of ['001_audit_events.sql','002_application.sql','003_distributor_numbering.sql','004_staff_usernames.sql'])await pool.query(await readFile(new URL(`../migrations/${file}`,import.meta.url),'utf8'));
+    for(const file of ['001_audit_events.sql','002_application.sql','003_distributor_numbering.sql','004_staff_usernames.sql','005_shipment_instruction.sql'])await pool.query(await readFile(new URL(`../migrations/${file}`,import.meta.url),'utf8'));
     await mkdir(directory,{recursive:true});
     const config={...loadConfig(),encryptionKey:randomBytes(32),storageDriver:'local',emailDriver:'local',storageDirectory:path.join(directory,'files'),emailDirectory:path.join(directory,'mail')};
     instance=await buildApp(config,{database:pool,worker:false,quiet:true});
@@ -38,8 +40,10 @@ test('CSI application enforces access, immutable history, recoverable processing
     const profile={name:'Test Trading',country:'Singapore',externalCode:'007',address:'123 Example Street',picName:'Test Contact',picEmail:'pic@example.com',picPhone:'+65 12345678',picVerified:true,status:'active'};
     const distributor=(await ok('/distributors','POST',profile)).id;
     let publicUser,invitation,receipt,submissionId,interruptedFile;
-    async function inviteAndOpen(){
+    async function inviteAndOpen(formVersion='sample-1'){
       const invite=await ok(`/distributors/${distributor}/invitations`,'POST',{days:7,method:'manual'});
+      // Simulate an invitation issued before the template update.
+      await pool.query('UPDATE invitations SET form_version=$2 WHERE id=$1',[invite.id,formVersion]);
       const open=await request('/public/open','POST',{token:invite.url.split('/').at(-1)},null);assert.equal(open.statusCode,200);
       const actor={cookie:open.headers['set-cookie'].split(';')[0],csrf:open.json().csrf};
       const job=(await pool.query(`SELECT encrypted_payload FROM outbox_jobs WHERE source_id=$1 AND kind='email' ORDER BY created_at DESC LIMIT 1`,[invite.id])).rows[0];
@@ -54,6 +58,17 @@ test('CSI application enforces access, immutable history, recoverable processing
       assert.equal((await request('/dashboard','GET',undefined,null)).statusCode,401);
       const invalid=await request('/auth/login','POST',{username:'unknown',password:'wrong'},null);assert.equal(invalid.statusCode,401);
       assert.equal((await request('/development/mail','GET',undefined,users.viewer)).statusCode,403);
+    });
+    await t.test('disabled production mail exposes no previews and cannot create invitations or verification jobs',async()=>{
+      const off=await buildApp({...config,production:true,emailDriver:'disabled',storageDriver:'filesystem'},{database:pool,worker:false,quiet:true});
+      const headers={cookie:users.admin.cookie,'x-csrf-token':users.admin.csrf};
+      const before=(await pool.query('SELECT count(*)::int n FROM outbox_jobs')).rows[0].n;
+      try{
+        const session=await off.app.inject({url:prefix+'/auth/me',headers});assert.equal(session.json().emailAvailable,false);assert.equal(session.json().development,false);
+        const blocked=await off.app.inject({method:'POST',url:`${prefix}/distributors/${distributor}/invitations`,headers,payload:{days:7,method:'manual'}});assert.equal(blocked.statusCode,503);assert.equal(blocked.json().code,'EMAIL_NOT_CONFIGURED');
+        assert.equal((await off.app.inject({url:prefix+'/development/mail',headers})).statusCode,404);
+        assert.equal((await pool.query('SELECT count(*)::int n FROM outbox_jobs')).rows[0].n,before);assert.equal((await pool.query('SELECT count(*)::int n FROM invitations')).rows[0].n,0);
+      }finally{await off.app.close();}
     });
     await t.test('username login, case-insensitive uniqueness, account rename, and disabled-account rejection',async()=>{
       const normalized=await ok('/auth/login','POST',{username:'  ADMIN  ',password},null);assert.equal(normalized.user.username,'admin');
@@ -191,9 +206,22 @@ test('CSI application enforces access, immutable history, recoverable processing
       await pool.query(`UPDATE generated_documents SET status='stored',error_code=NULL WHERE submission_id=$1`,[submissionId]);
     });
     await t.test('new invitations create versions without changing prior snapshots; reports include missing CSI',async()=>{
-      const next=await inviteAndOpen();await ok('/public/code/verify','POST',{code:next.code},next.actor);
-      const second=await ok('/public/submit','POST',{...answers,companyName:'Second version company'},next.actor);assert.equal(second.version,2);
+      const next=await inviteAndOpen(FORM_VERSION);await ok('/public/code/verify','POST',{code:next.code},next.actor);
+      const currentForm=await ok('/public/session','GET',undefined,next.actor);assert.equal(currentForm.form.version,FORM_VERSION);assert.equal('shippingInstructions' in currentForm.answers,false);
+      const currentAnswers=shipmentAnswers({companyName:'Second version company'});
+      // Typed-data failure must roll back the snapshot, invitation consumption, and queued PDF.
+      await pool.query('ALTER TABLE csi_shipment_details ADD CONSTRAINT reject_fixture CHECK(false)');
+      assert.equal((await request('/public/submit','POST',currentAnswers,next.actor)).statusCode,500);
+      assert.equal((await pool.query('SELECT state FROM invitations WHERE id=$1',[next.invite.id])).rows[0].state,'active');
+      assert.equal((await pool.query('SELECT count(*)::int n FROM csi_submissions WHERE distributor_id=$1',[distributor])).rows[0].n,1);
+      await pool.query('ALTER TABLE csi_shipment_details DROP CONSTRAINT reject_fixture');
+      const responses=await Promise.all([request('/public/submit','POST',currentAnswers,next.actor),request('/public/submit','POST',currentAnswers,next.actor)]);
+      assert.deepEqual(responses.map(response=>response.statusCode).sort(),[200,410]);assert.equal(responses.find(response=>response.statusCode===200).json().version,2);
       const history=await ok(`/distributors/${distributor}`);assert.equal(history.history.length,2);assert.equal(history.history[1].company_name,'Updated Trading');
+      assert.equal(history.history[1].form_version,'sample-1');assert.equal(history.history[1].answers.shippingInstructions,'Handle carefully');assert.equal(history.history[0].form_version,FORM_VERSION);
+      const stored=(await pool.query('SELECT * FROM csi_shipment_details WHERE submission_id=$1',[history.history[0].id])).rows[0];
+      assert.equal(stored.payment_days,30);assert.equal(stored.pricing_term,'CNF');assert.equal(stored.recipient_email,'documents@example.com');assert.deepEqual(stored.shipping_documents,currentAnswers.shippingDocuments);
+      await assert.rejects(pool.query("UPDATE csi_shipment_details SET payment_days=60 WHERE submission_id=$1",[stored.submission_id]),{code:'23514'});
       // Simulate a local write completed just before a crash prevented metadata persistence.
       const folder=path.join(config.storageDirectory,'csi',history.distributor.storage_folder);await mkdir(folder,{recursive:true});interruptedFile=path.join(folder,`${history.history[0].id}.pdf`);await writeFile(interruptedFile,'%PDF-synthetic interrupted write');
       const report=await ok('/reports/active');assert.equal(report.rows.find(row=>row.id===distributor).external_code,'007');assert.ok(report.rows.some(row=>row.review_status==='missing'));assert.equal(report.rows.find(row=>row.id===distributor).review_status,'not_configured');
@@ -211,6 +239,7 @@ test('CSI application enforces access, immutable history, recoverable processing
       const attention=await ok('/jobs?status=attention');assert.equal(attention.jobs.length,dashboard.jobs.failed);assert.ok(attention.jobs.every(job=>['failed','uncertain'].includes(job.status)));
       assert.equal((await request('/jobs?status=invalid')).statusCode,400);
       const xlsx=await request(`/distributors/${distributor}/history/export?format=xlsx`);assert.equal(xlsx.statusCode,200);assert.equal(xlsx.rawPayload.subarray(0,2).toString(),'PK');
+      const fullHistory=await request(`/distributors/${distributor}/history/export?format=csv`);assert.match(fullHistory.body,/Handle carefully/);assert.match(fullHistory.body,/documents@example.com/);assert.match(fullHistory.body,/Certificate of Origin/);
     });
     await t.test('archive and restore keep history; hard deletion requires a separate eligible approver',async()=>{
       await ok(`/distributors/${distributor}/archive`,'POST',{reason:'Archive for test'});

@@ -19,7 +19,7 @@ export async function buildApp(config:AppConfig,options:{database?:Database;work
   const database=options.database??createDatabase(config.databaseUrl);
   const logger=createApplicationLogger();
   if(options.quiet)logger.level='silent';
-  const app=Fastify({loggerInstance:logger as FastifyBaseLogger,bodyLimit:128*1024,genReqId:()=>randomUUID(),trustProxy:false,requestTimeout:30000});
+  const app=Fastify({loggerInstance:logger as FastifyBaseLogger,bodyLimit:128*1024,genReqId:()=>randomUUID(),trustProxy:config.trustProxy??false,requestTimeout:30000});
   await app.register(cookie);
   await app.register(helmet,{contentSecurityPolicy:{directives:{defaultSrc:["'self'"],scriptSrc:["'self'"],styleSrc:["'self'","'unsafe-inline'"],imgSrc:["'self'","data:"],fontSrc:["'self'"],connectSrc:["'self'"],frameAncestors:["'none'"],formAction:["'self'"],upgradeInsecureRequests:config.production?[]:null}},hsts:config.production?{maxAge:31536000}:false});
   await app.register(rateLimit,{max:240,timeWindow:'1 minute'});

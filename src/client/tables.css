@@ -47,3 +47,5 @@
 @media (max-width: 64rem) {
   .panel-heading { flex-wrap: wrap; }
 }
+
+.document-options{border:1px solid var(--line);border-radius:8px;padding:16px;min-width:0}.document-options legend{font-size:.85rem;padding:0 5px}.document-options>div{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 16px}.document-options .checkbox{margin:8px 0;overflow-wrap:anywhere}.field>label{font-weight:550}@media(max-width:600px){.document-options>div{grid-template-columns:1fr}}

@@ -1,31 +1,22 @@
 ---
 name: csi-integrations
-description: Change CSI sample-form definitions, PDF rendering, or local and IOD email/file-storage adapters while preserving historical submissions and recoverable processing.
+description: Change CSI email delivery, local/filesystem/IOD storage adapters, durable outbox processing, retries, or remote reconciliation. Form definitions and PDF layout belong to csi-forms.
 metadata:
-  app-version: "0.2.6"
+  app-version: "0.4.0"
 ---
 
-# CSI forms and integrations
+# CSI email and storage integrations
 
-Read [integration decisions](../../../docs/integrations.md) for contracts, pending provider behavior, and sample-template replacement. Check [project status](../../../docs/project-status.md) to see which adapters actually exist.
+Read the affected storage/email sections of [integration decisions](../../../docs/integrations.md) for contracts, pending provider behavior, and recovery policy. Check [project status](../../../docs/project-status.md) and follow the root update workflow. Own transport adapters and durable processing, not form content or submission acceptance rules.
 
-## Workflow
+- Keep provider payloads/failures outside domain/browser code and credentials server-side. Maintain usable local adapters until live company contracts are confirmed; production refuses local delivery/storage.
+- The authorized VPS may use explicit production `filesystem` storage with an absolute private root; its deterministic write/recovery/delete behavior matches local files, with `not_applicable` SMB status. `EMAIL_DRIVER=disabled` intentionally blocks invitations/OTP generation and creates no mail previews. Never use that state to claim the complete customer flow is operational.
+- Validate confirmed contracts instead of guessing response fields. Test temporary local storage and HTTP fakes; use live services only when configured and authorized.
+- Keep accepted submissions independent of PDF/email processing. Preserve durable job states through failure/restart. Unknown write outcomes are uncertain and require investigation/reconciliation before another upload/send.
+- Downloads require staff authorization and a CSI-to-file relationship; file ID possession is insufficient. Scope paths to server-owned roots and sanitize names. Preserve the 10 MB document limit.
+- Nested per-distributor upload folders and `success: true` with `data.fileId` are confirmed. These are configuration defaults; persist only a validated returned UUID and keep credentials server-side. Provider duplicate prevention is absent. Keep upload acceptance separate from SMB completion; the API owns scheduled SMB sync/retries, so CSI must not trigger manual sync or re-upload an accepted file to recover SMB failure. Lost responses remain uncertain, not evidence of successful fallback storage.
+- Encrypt queued mail with the configured application key, preserve the key across restarts, and clear completed/cancelled payloads. Mail previews contain credentials and belong only in ignored restricted development storage.
+- Keep manual invitation delivery and the stored verified PIC mailbox. Exclude invitation URLs, OTPs, payloads, and raw provider errors from logs/audits.
+- Local retries use deterministic submission paths. Remote PDF reconciliation requires its recorded SHA-256; unresolved uncertain jobs cannot be blindly repeated. See the reference for timing and retry policy.
 
-1. Identify the adapter or form-version boundary affected. Keep provider-specific payloads and failures outside domain and browser code.
-2. Implement the local path and configured remote path where credentials/contracts permit. Validate the documented contract rather than guessing a response field.
-3. Preserve durable job state and the accepted CSI reference through failure/retry. A timeout with an unknown upload outcome needs reconciliation before another upload.
-4. Test with temporary local storage and HTTP fakes. Test live services only when configured and authorized. Never put real invitations or OTPs in fixtures or tool output.
-5. Update the integration reference when a provider uncertainty is resolved. Review both project skills and agent instructions and synchronize their versions using the root workflow.
-
-## Boundaries
-
-- API credentials stay server-side. Downloads require staff authorization and a CSI-to-file relationship; possession of a file ID is not authorization.
-- Generated PDFs must be valid PDFs and at most 10 MB. Sanitize names and scope paths to a server-owned storage root. Path traversal or distributor-supplied paths must never control storage destinations.
-- Record upload status separately from SMB synchronization. Do not label an upload as SMB-synced without provider evidence.
-- Default invitations and codes to the pre-verified PIC mailbox. Keep manual invitation delivery available, and keep secrets out of request logs and audits.
-- Local email preview contains credentials by design and belongs only in ignored, access-restricted development storage. It is not an operational log or production delivery mechanism.
-- Encrypt pending email payloads with the configured application key; retain that key across restarts and clear completed/cancelled payloads. Preserve unknown remote outcomes as uncertain; a remote PDF can be reconciled only against its recorded content hash. Local retries use deterministic submission paths. See the integration reference for recovery and retry policy.
-
-Example: when nested `subDir` support is confirmed, update the storage adapter's path policy and contract test; do not change the CSI submission transaction. When email duplicate handling is clarified, update the email retry policy rather than adding retries to a request handler.
-
-Keep this skill focused on integration decisions. Extend its reference for substantial provider details; remove superseded pending items and avoid copying complete API manuals.
+Update the reference when provider uncertainty is resolved; do not copy API manuals into this skill. Example: after the API returns a valid file ID, an SMB outage is handled by its scheduler; CSI retains that ID and does not upload another copy. A timeout before receiving the ID instead needs reconciliation.

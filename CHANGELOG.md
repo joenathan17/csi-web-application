@@ -2,6 +2,36 @@
 
 Application versions follow semantic versioning. The SRS has a separate document version.
 
+## [0.4.0] - 2026-12-11
+
+### Changed
+
+- Add isolated Ubuntu VPS deployment, private production filesystem storage, explicit disabled mail, and trusted local proxy support
+
+## [0.3.0] - 2026-12-01
+
+### Changed
+
+- Implement the supplied 15-section CSI Excel template across typed storage, public inputs, versioned PDFs and exports; use confirmed IOD upload response and folders
+
+## [0.2.9] - 2026-11-30
+
+### Changed
+
+- Show loading feedback only for noticeable waits, keep reads and navigation interactive, and separate project skills by responsibility
+
+## [0.2.8] - 2026-11-30
+
+### Changed
+
+- Add global loading progress and repeat-action protection, magnetic sidebar feedback, and directional page transitions
+
+## [0.2.7] - 2026-11-30
+
+### Changed
+
+- Add shared expanding-card modal transitions with smooth exits, mobile layouts, focus restoration, and reduced-motion support
+
 ## [0.2.6] - 2026-11-29
 
 ### Changed

@@ -1,6 +1,6 @@
 # CSI application agent instructions
 
-<!-- app-version: 0.4.0 -->
+<!-- app-version: 0.4.10 -->
 
 ## Context
 

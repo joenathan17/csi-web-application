@@ -2,7 +2,7 @@
 name: csi-ui
 description: Change CSI React layouts, responsive tables, dialogs, loading feedback, sidebar motion, page navigation, or version/release-history presentation. Use for browser interaction behavior rather than backend business or access policy.
 metadata:
-  app-version: "0.4.0"
+  app-version: "0.4.10"
 ---
 
 # CSI interface and interaction
@@ -11,11 +11,13 @@ Read [project status](../../../docs/project-status.md) and follow the root updat
 
 ## Responsive presentation
 
+The shared studio watermark appears once at the bottom right across login, staff, and public pages. Its reference styling uses a plum background, gold/lilac serif wordmark, spaced studio caption, and small decorative stars. Keep the star logo compact at rest, reveal the full badge on hover or keyboard focus, respect reduced motion, reserve footer clearance at narrow widths, and hide it in browser print. It is browser attribution, separate from generated CSI PDF content.
+
 Use [ReflowTable](../../../src/client/ReflowTable.tsx) for staff tables. Column headers provide card labels and accessible header associations. Preserve every value/action at narrow widths and browser zoom; wrap long values. Check wide tables plus 320 CSS pixel reflow using populated browser fixtures.
 
 Use [Modal](../../../src/client/Modal.tsx) inside `ModalPresence`, including release history. Render children as a function so selected records survive exit animation. Keep native focus/inert behavior and scroll locking through exit, restore focus on dismissal, and honor reduced motion, including preference changes mid-animation.
 
-Public CSI inputs use the server-provided snapshot. Keep conditional numeric payment days, explicit blank commercial choices, and accessible multi-document checkbox groups in the shared field renderer. Document recipients remain separate from verified PIC fields. History uses stored labels and formats arrays/zero values without losing meaning. Import lightweight answer-formatting helpers separately; browser presentation must not pull in server-side form registries and validation schemas just to display saved values.
+Public CSI inputs use the server-provided snapshot. Keep the Tolling switch and conditional routing fields, side-by-side T/T advance and days/detail with the remaining balance, read-only ocean freight derived from pricing, explicit blank commercial choices, and accessible multi-document checkbox groups in the shared field renderer. On submit, focus the first invalid control and mark every visible missing required field until it is filled. Document recipients remain separate from verified PIC fields. History uses stored labels and formats arrays/zero values without losing meaning. Import lightweight answer-formatting helpers separately; browser presentation must not pull in server-side form registries and validation schemas just to display saved values.
 
 ## Loading and motion
 

@@ -21,7 +21,7 @@ test('CSI application enforces access, immutable history, recoverable processing
   let instance;
   try{
     await adminPool.query(`CREATE SCHEMA "${schema}"`);
-    for(const file of ['001_audit_events.sql','002_application.sql','003_distributor_numbering.sql','004_staff_usernames.sql','005_shipment_instruction.sql'])await pool.query(await readFile(new URL(`../migrations/${file}`,import.meta.url),'utf8'));
+    for(const file of ['001_audit_events.sql','002_application.sql','003_distributor_numbering.sql','004_staff_usernames.sql','005_shipment_instruction.sql','006_shipment_routing.sql','007_upgrade_open_invitations.sql','008_tt_advance.sql','009_automatic_ocean_freight.sql','010_distributor_team_contacts.sql'])await pool.query(await readFile(new URL(`../migrations/${file}`,import.meta.url),'utf8'));
     await mkdir(directory,{recursive:true});
     const config={...loadConfig(),encryptionKey:randomBytes(32),storageDriver:'local',emailDriver:'local',storageDirectory:path.join(directory,'files'),emailDirectory:path.join(directory,'mail')};
     instance=await buildApp(config,{database:pool,worker:false,quiet:true});
@@ -123,7 +123,7 @@ test('CSI application enforces access, immutable history, recoverable processing
       assert.equal((await request('/settings/distributor-numbering','POST',{lastNumber:6})).statusCode,409);
       assert.equal((await request('/settings/distributor-numbering','POST',{lastNumber:-1})).statusCode,400);
       assert.equal((await ok('/settings/distributor-numbering','POST',{lastNumber:7})).nextCode,'008');
-      assert.equal((await request('/settings/distributor-numbering','POST',{lastNumber:100})).statusCode,409);
+      assert.equal((await ok('/settings/distributor-numbering','POST',{lastNumber:7})).nextCode,'008');
       const created=await Promise.all([ok('/distributors','POST',{...profile,name:'Numbering A',externalCode:''}),ok('/distributors','POST',{...profile,name:'Numbering B',externalCode:''})]);
       assert.deepEqual(created.map(row=>row.externalCode).sort(),['008','009']);
       assert.equal((await request('/distributors','POST',{...profile,externalCode:'8'})).statusCode,409);
@@ -206,9 +206,16 @@ test('CSI application enforces access, immutable history, recoverable processing
       await pool.query(`UPDATE generated_documents SET status='stored',error_code=NULL WHERE submission_id=$1`,[submissionId]);
     });
     await t.test('new invitations create versions without changing prior snapshots; reports include missing CSI',async()=>{
-      const next=await inviteAndOpen(FORM_VERSION);await ok('/public/code/verify','POST',{code:next.code},next.actor);
+      const regionalManager={name:'Regional Manager Test',email:'manager@example.com'};
+      const analyst={name:'Analyst Test',email:'analyst@example.com'};
+      assert.equal((await request(`/distributors/${distributor}`,'PUT',{...profile,regionalManager:{name:'Incomplete',email:''}})).statusCode,400);
+      await ok(`/distributors/${distributor}`,'PUT',{...profile,regionalManager,analyst});
+      await ok(`/distributors/${distributor}`,'PUT',profile);
+      const next=await inviteAndOpen('csi-excel-4');await ok('/public/code/verify','POST',{code:next.code},next.actor);
+      await pool.query(await readFile(new URL('../migrations/011_tt_payment_detail.sql',import.meta.url),'utf8'));
+      assert.equal((await pool.query('SELECT form_version FROM invitations WHERE id=$1',[invitation.id])).rows[0].form_version,'sample-1');
       const currentForm=await ok('/public/session','GET',undefined,next.actor);assert.equal(currentForm.form.version,FORM_VERSION);assert.equal('shippingInstructions' in currentForm.answers,false);
-      const currentAnswers=shipmentAnswers({companyName:'Second version company'});
+      const currentAnswers=shipmentAnswers({companyName:'Second version company',oceanFreight:'Collect',ttAdvanced:true,ttAdvancePercentage:30.25,usePaymentDetail:true,paymentDays:null,paymentDetail:'Balance against shipping documents',routingMode:'Tolling',tollingDestination:'Plant A\nReceiving dock'});
       // Typed-data failure must roll back the snapshot, invitation consumption, and queued PDF.
       await pool.query('ALTER TABLE csi_shipment_details ADD CONSTRAINT reject_fixture CHECK(false)');
       assert.equal((await request('/public/submit','POST',currentAnswers,next.actor)).statusCode,500);
@@ -217,10 +224,17 @@ test('CSI application enforces access, immutable history, recoverable processing
       await pool.query('ALTER TABLE csi_shipment_details DROP CONSTRAINT reject_fixture');
       const responses=await Promise.all([request('/public/submit','POST',currentAnswers,next.actor),request('/public/submit','POST',currentAnswers,next.actor)]);
       assert.deepEqual(responses.map(response=>response.statusCode).sort(),[200,410]);assert.equal(responses.find(response=>response.statusCode===200).json().version,2);
-      const history=await ok(`/distributors/${distributor}`);assert.equal(history.history.length,2);assert.equal(history.history[1].company_name,'Updated Trading');
+      await ok(`/distributors/${distributor}`,'PUT',{...profile,regionalManager:{name:'Replacement',email:'replacement@example.com'}});
+      const history=await ok(`/distributors/${distributor}`);assert.equal(history.history.length,2);
+      assert.equal(history.distributor.analyst_email,analyst.email);
+      assert.equal(history.history[0].form_snapshot.layout,'shipment-instruction-2');
+      assert.deepEqual(history.history[0].form_snapshot.teamContacts,[{role:'Regional Manager',...regionalManager},{role:'Analyst',...analyst}]);
+      assert.equal(history.history[1].form_snapshot.teamContacts,undefined);
+      assert.equal(history.history[1].company_name,'Updated Trading');
       assert.equal(history.history[1].form_version,'sample-1');assert.equal(history.history[1].answers.shippingInstructions,'Handle carefully');assert.equal(history.history[0].form_version,FORM_VERSION);
       const stored=(await pool.query('SELECT * FROM csi_shipment_details WHERE submission_id=$1',[history.history[0].id])).rows[0];
-      assert.equal(stored.payment_days,30);assert.equal(stored.pricing_term,'CNF');assert.equal(stored.recipient_email,'documents@example.com');assert.deepEqual(stored.shipping_documents,currentAnswers.shippingDocuments);
+      assert.equal(stored.port_of_loading,null);assert.equal(stored.routing_mode,'Tolling');assert.equal(stored.port_of_discharge,null);assert.equal(stored.final_destination2,null);assert.equal(stored.tolling_destination,currentAnswers.tollingDestination);
+      assert.equal(stored.tt_advance_percentage,'30.25');assert.equal(stored.payment_days,null);assert.equal(stored.payment_detail,currentAnswers.paymentDetail);assert.equal(stored.pricing_term,'CNF');assert.equal(stored.ocean_freight,'Prepaid');assert.equal(stored.recipient_email,'documents@example.com');assert.deepEqual(stored.shipping_documents,currentAnswers.shippingDocuments);
       await assert.rejects(pool.query("UPDATE csi_shipment_details SET payment_days=60 WHERE submission_id=$1",[stored.submission_id]),{code:'23514'});
       // Simulate a local write completed just before a crash prevented metadata persistence.
       const folder=path.join(config.storageDirectory,'csi',history.distributor.storage_folder);await mkdir(folder,{recursive:true});interruptedFile=path.join(folder,`${history.history[0].id}.pdf`);await writeFile(interruptedFile,'%PDF-synthetic interrupted write');
@@ -266,7 +280,17 @@ test('CSI application enforces access, immutable history, recoverable processing
       assert.equal((await request('/distributors','POST',{...profile,externalCode:'025'})).statusCode,409);
     });
     await t.test('three digits is a minimum display width, so 999 is followed by 1000',async()=>{
-      await pool.query('UPDATE distributor_numbering SET last_issued=999 WHERE singleton');
+      const endpoint='/settings/distributor-numbering';
+      const first=await ok(endpoint,'POST',{lastNumber:100});
+      assert.equal(first.nextCode,'101');
+      assert.equal(first.minimumLastNumber,100);
+      assert.equal((await request(endpoint,'POST',{lastNumber:90})).statusCode,409);
+      assert.equal((await request(endpoint,'POST',{lastNumber:999},users.logistics)).statusCode,403);
+      const second=await ok(endpoint,'POST',{lastNumber:999});
+      assert.equal(second.nextCode,'1000');
+      assert.equal(second.initializedAt,first.initializedAt);
+      const audit=(await pool.query("SELECT context FROM audit_events WHERE action='distributor.numbering_advanced' ORDER BY occurred_at DESC LIMIT 1")).rows[0];
+      assert.deepEqual(audit.context,{previousLastNumber:100,newLastNumber:999});
       const next=await ok('/distributors','POST',{...profile,name:'Rollover fixture',externalCode:''});assert.equal(next.externalCode,'1000');
       assert.equal((await ok('/settings/distributor-numbering')).nextCode,'1001');
       await pool.query('UPDATE distributor_numbering SET last_issued=$1 WHERE singleton',[Number.MAX_SAFE_INTEGER]);

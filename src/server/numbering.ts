@@ -13,16 +13,18 @@ export async function numberingStatus(database:Pick<Database,'query'>) {
     FROM distributor_numbering WHERE singleton`)).rows[0];
   const lastIssued=row.last_issued===null?null:Number(row.last_issued);
   return {configured:lastIssued!==null,lastIssued,nextCode:lastIssued!==null&&lastIssued<MAX_DISTRIBUTOR_NUMBER?format(lastIssued+1):null,
-    minimumLastNumber:Number(row.highest_recorded),initializedAt:row.initialized_at};
+    minimumLastNumber:Math.max(lastIssued??0,Number(row.highest_recorded)),initializedAt:row.initialized_at};
 }
 
 export async function initializeNumbering(client:PoolClient,lastNumber:number,user:StaffUser):Promise<void> {
   const row=(await client.query('SELECT last_issued FROM distributor_numbering WHERE singleton FOR UPDATE')).rows[0];
-  if(row.last_issued!==null)throw new AppError(409,'NUMBERING_ALREADY_CONFIGURED','Distributor numbering has already been initialized and cannot be reset.');
+  const previous=row.last_issued===null?null:Number(row.last_issued);
   const maximum=Number((await client.query('SELECT COALESCE(max(number),0) highest FROM distributor_number_reservations')).rows[0].highest);
-  if(lastNumber<maximum)throw new AppError(409,'NUMBERING_BELOW_EXISTING',`The last number must be at least ${maximum}, because that number is already recorded in CSI.`);
-  await client.query('UPDATE distributor_numbering SET last_issued=$1,initialized_at=now() WHERE singleton',[lastNumber]);
-  await recordAudit(client,{actorKind:'staff',actorId:user.id,action:'distributor.numbering_initialized',entityType:'settings',entityId:'00000000-0000-4000-8000-000000000002'});
+  const minimum=Math.max(previous??0,maximum);
+  if(lastNumber<minimum)throw new AppError(409,'NUMBERING_BELOW_EXISTING',`The last number cannot be lower than ${minimum}, the highest number recorded by CSI.`);
+  if(lastNumber===previous)return;
+  await client.query('UPDATE distributor_numbering SET last_issued=$1,initialized_at=COALESCE(initialized_at,now()) WHERE singleton',[lastNumber]);
+  await recordAudit(client,{actorKind:'staff',actorId:user.id,action:previous===null?'distributor.numbering_initialized':'distributor.numbering_advanced',entityType:'settings',entityId:'00000000-0000-4000-8000-000000000002',context:{previousLastNumber:previous??undefined,newLastNumber:lastNumber}});
 }
 
 /** The caller's business transaction owns allocation, reservation, and distributor creation. */

@@ -91,7 +91,7 @@ export function createIntegrations(config:AppConfig) {
   };
 }
 export async function renderPdf(config:AppConfig,submission:PdfSubmission):Promise<Buffer> {
-  if(submission.form_snapshot.layout==='shipment-instruction-1')return renderShipmentPdf(config,submission);
+  if(submission.form_snapshot.layout==='shipment-instruction-1'||submission.form_snapshot.layout==='shipment-instruction-2')return renderShipmentPdf(config,submission);
   const document=new PDFDocument({size:'A4',margin:48,bufferPages:true,info:{Title:`CSI ${submission.reference}`,Author:'Logistics'}});
   const chunks:Buffer[]=[];
   const done=new Promise<Buffer>((resolve,reject)=>{document.on('data',chunk=>chunks.push(chunk as Buffer));document.on('end',()=>resolve(Buffer.concat(chunks)));document.on('error',reject);});

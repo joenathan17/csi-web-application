@@ -14,6 +14,8 @@ const auditEventSchema = z.object({
   context: z.object({
     previousStatus: status.optional(),
     newStatus: status.optional(),
+    previousLastNumber: z.number().int().nonnegative().optional(),
+    newLastNumber: z.number().int().nonnegative().optional(),
     submissionVersion: z.number().int().positive().optional(),
     deliveryMethod: z.enum(['email', 'manual']).optional(),
     outcome: z.enum(['succeeded', 'rejected', 'failed']).optional(),

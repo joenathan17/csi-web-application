@@ -21,7 +21,7 @@ Follow the steps in order to set up CSI, invite a distributor’s PIC, receive a
 
 1. Select **Settings** in the sidebar.
 2. In **Distributor numbering**, enter the last number used in the existing system. For example, enter `127` to make the next CSI number `128`; enter `0` to start at `001`.
-3. Check this value against the existing system. Select **Initialize numbering** only after it is correct. Initialization happens once and cannot be reset. CSI reserves an assigned number even if the distributor is later deleted.
+3. Check this value against the existing system. Select **Initialize numbering** only after it is correct. To move an initialized counter forward, enter the new last number and select **Update numbering**. The counter cannot go backward. CSI reserves an assigned number even if the distributor is later deleted.
 4. When you create a distributor in CSI, also create or update that distributor in the existing system with the same number. CSI does not synchronize distributor master data.
 5. In **CSI review interval**, optionally enter the number of days before a submission is due for review. Leave the field blank if review timing is not in use.
 6. Under **Permanent deletion approval**, select at least one eligible role. A requester and approver must always be two different people.

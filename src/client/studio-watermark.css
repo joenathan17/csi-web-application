@@ -1,0 +1,44 @@
+.studio-watermark{
+  position:fixed;
+  right:max(16px,env(safe-area-inset-right));
+  bottom:max(12px,env(safe-area-inset-bottom));
+  z-index:5;
+  display:flex;
+  align-items:center;
+  max-width:calc(100vw - 24px);
+  padding:0 10px;
+  height:36px;
+  border:1px solid #d5b2e04d;
+  border-radius:10px;
+  background:linear-gradient(120deg,#33213f,#241b31f5);
+  box-shadow:0 3px 12px #281b351a,inset 0 1px #ffffff0b;
+  color:#e0cce8;
+  font-size:10px;
+  line-height:1.25;
+  white-space:nowrap;
+  user-select:none;
+}
+.studio-watermark-spark{width:13px;height:19px;flex:none;fill:#ffe3a2}
+.studio-watermark-spark-small{fill:#c8a8ed}
+.studio-watermark-reveal{display:grid;grid-template-columns:0fr;opacity:0;transition:grid-template-columns 200ms ease,opacity 160ms ease}
+.studio-watermark-wordmark{display:flex;align-items:center;gap:7px;min-width:0;overflow:hidden}
+.studio-watermark-caption{padding-left:7px;
+font-size:8px;letter-spacing:.025em}
+.studio-watermark-name{display:grid;grid-template-columns:max-content max-content;font-family:Georgia,'Times New Roman',serif;font-size:17px;font-style:italic;font-weight:700;letter-spacing:-.06em;line-height:.95}
+@media(hover:hover){
+  .studio-watermark:hover .studio-watermark-reveal{grid-template-columns:1fr;opacity:1}
+}
+.studio-watermark:focus-visible{outline:2px solid #9b6baa;outline-offset:3px}
+.studio-watermark:focus-visible .studio-watermark-reveal{grid-template-columns:1fr;opacity:1}
+@media(prefers-reduced-motion:reduce){.studio-watermark-reveal{transition:none}}
+.studio-watermark-chaos{color:#ffebbd;text-transform:capitalize}
+.studio-watermark-lume{color:#dfb7f5;text-transform:capitalize}
+.studio-watermark-studio{grid-column:1/-1;margin-top:3px;color:#f8e7c6;font-family:system-ui,sans-serif;font-size:6px;font-style:normal;font-weight:600;letter-spacing:.3em;line-height:1;text-align:center;text-transform:uppercase}
+.workspace .page-footer,.public-page>footer{padding-bottom:calc(58px + env(safe-area-inset-bottom))}
+.login-side footer{bottom:calc(58px + env(safe-area-inset-bottom))}
+.login-side{padding-bottom:110px}
+@media(max-width:720px){
+  .studio-watermark{right:max(12px,env(safe-area-inset-right));bottom:max(10px,env(safe-area-inset-bottom));padding:0 9px}
+  .studio-watermark-name{font-size:16px}
+}
+@media print{.studio-watermark{display:none}}

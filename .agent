@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "project": "csi-web-application",
-  "appVersion": "0.4.0",
+  "appVersion": "0.4.10",
   "instructions": "AGENTS.md",
   "skills": [
     ".agents/skills/csi-development/SKILL.md",
@@ -11,5 +11,5 @@
     ".agents/skills/csi-integrations/SKILL.md",
     ".agents/skills/csi-deployment/SKILL.md"
   ],
-  "sourceFingerprint": "aed47e4a929f4893939d848fdb1629424856e602022557cdf8d2e1ac5631548b"
+  "sourceFingerprint": "534023bee4ea87f87cc23b9e232157c66d0ba1d6b4173e9582e7d2051fc83faf"
 }

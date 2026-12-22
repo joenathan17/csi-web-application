@@ -2,6 +2,66 @@
 
 Application versions follow semantic versioning. The SRS has a separate document version.
 
+## [0.4.10] - 2026-12-22
+
+### Changed
+
+- Allow administrators to advance distributor numbering repeatedly
+
+## [0.4.9] - 2026-12-22
+
+### Changed
+
+- Expand the studio logo into its full badge on hover or focus
+
+## [0.4.8] - 2026-12-22
+
+### Changed
+
+- Show the T/T remaining balance and allow payment detail instead of days
+
+## [0.4.7] - 2026-12-22
+
+### Changed
+
+- Add distributor regional contacts and list shipping documents in CSI PDFs
+
+## [0.4.6] - 2026-12-22
+
+### Changed
+
+- Set ocean freight automatically from the pricing term
+
+## [0.4.5] - 2026-12-22
+
+### Changed
+
+- Add optional T/T Advanced deposit percentage
+
+## [0.4.4] - 2026-12-22
+
+### Changed
+
+- Upgrade valid invitations and highlight missing required shipment fields
+
+## [0.4.3] - 2026-12-22
+
+### Changed
+
+- Pair discharge ports with final destinations and add Tolling routing
+
+## [0.4.2] - 2026-12-15
+
+### Changed
+
+- Restyle the compact studio watermark with the supplied plum, gold, lilac and star reference
+
+## [0.4.1] - 2026-12-15
+
+### Changed
+
+- Add a compact bottom-right chaoslume studio watermark across the web application
+
 ## [0.4.0] - 2026-12-11
 
 ### Changed

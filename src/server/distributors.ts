@@ -8,13 +8,19 @@ import { recordAudit } from './audit.ts';
 import { queueEmail } from './jobs.ts';
 import { allocateDistributorCode } from './numbering.ts';
 import { AppError,secret,digest,otpDigest,invalidLink } from './security.ts';
-import {formForVersion,FORM_VERSION,type StaffUser} from '../shared/form.ts';
+import {formForVersion,FORM_VERSION,FREIGHT_SHIPMENT_VERSION,ADVANCE_SHIPMENT_VERSION,PREVIOUS_SHIPMENT_VERSION,ROUTING_SHIPMENT_VERSION,type StaffUser} from '../shared/form.ts';
 import {saveShipmentDetails} from './shipment-data.ts';
+
+const teamContact=z.object({
+  name:z.string().trim().max(150),
+  email:z.union([z.email().max(254),z.literal('')]).transform(value=>value.toLowerCase()),
+}).strict().refine(contact=>Boolean(contact.name)===Boolean(contact.email),'Enter both the name and email, or leave both blank');
 
 export const distributorSchema=z.object({
   name:z.string().trim().min(2).max(180),country:z.string().trim().min(2).max(100),externalCode:z.string().trim().max(100).optional(),
   address:z.string().trim().max(1000).default(''),picName:z.string().trim().min(2).max(150),
   picEmail:z.email().max(254).transform(value=>value.toLowerCase()),picPhone:z.string().trim().max(50).default(''),
+  regionalManager:teamContact.optional(),analyst:teamContact.optional(),
   picVerified:z.boolean(),status:z.enum(['active','inactive']).default('active'),reason:z.string().trim().min(3).max(500).optional(),
 }).strict();
 export async function lockDistributor(client:PoolClient,id:string,allowDeleted=false) {
@@ -53,6 +59,12 @@ export function createDistributorServices(database:Database,config:AppConfig) {
           const sanitized=body.name.normalize('NFKD').replace(/[^a-zA-Z0-9]+/g,'-').replace(/^-|-$/g,'').slice(0,60)||'distributor';
           await client.query(`INSERT INTO distributors(id,name,country,external_code,address,pic_name,pic_email,pic_phone,pic_verified_at,status,storage_folder)
             VALUES($1,$2,$3,$4,$5,$6,$7,$8,CASE WHEN $9 THEN now() END,$10,$11)`,[distributorId,body.name,body.country,externalCode,body.address,body.picName,body.picEmail,body.picPhone,body.picVerified,body.status,`${distributorId}-${sanitized}`]);
+        }
+        if(body.regionalManager||body.analyst){
+          await client.query(`UPDATE distributors SET
+            regional_manager_name=COALESCE($2,regional_manager_name),regional_manager_email=COALESCE($3,regional_manager_email),
+            analyst_name=COALESCE($4,analyst_name),analyst_email=COALESCE($5,analyst_email)
+            WHERE id=$1`,[distributorId,body.regionalManager?.name,body.regionalManager?.email,body.analyst?.name,body.analyst?.email]);
         }
         await recordAudit(client,{actorKind:'staff',actorId:user.id,action:previous?'distributor.updated':'distributor.created',entityType:'distributor',entityId:distributorId,context:{newStatus:body.status,...(previous?{previousStatus:previous.status}:{}),...(body.reason?{reasonCode:'STAFF_PROVIDED_REASON'}:{})}});
         if(body.reason) await client.query(`INSERT INTO distributor_change_reasons(id,distributor_id,actor_id,reason) VALUES($1,$2,$3,$4)`,[randomUUID(),distributorId,user.id,body.reason]);
@@ -103,11 +115,19 @@ export function createDistributorServices(database:Database,config:AppConfig) {
         if(answers.picEmail!==invitation.email) throw new AppError(400,'VERIFIED_EMAIL_MISMATCH','The verified email address cannot be changed through this form.');
         const version=Number((await client.query('SELECT COALESCE(max(version),0)+1 version FROM csi_submissions WHERE distributor_id=$1',[distributor.id])).rows[0].version);
         const id=randomUUID(),reference=`CSI-${id.replaceAll('-','').slice(0,12).toUpperCase()}`;
+        const isShipment=invitation.form_version===FORM_VERSION||invitation.form_version===PREVIOUS_SHIPMENT_VERSION||invitation.form_version===ROUTING_SHIPMENT_VERSION||invitation.form_version===ADVANCE_SHIPMENT_VERSION||invitation.form_version===FREIGHT_SHIPMENT_VERSION;
+        const snapshot=isShipment?{
+          ...form.snapshot,layout:'shipment-instruction-2',
+          teamContacts:[
+            {role:'Regional Manager',name:distributor.regional_manager_name,email:distributor.regional_manager_email},
+            {role:'Analyst',name:distributor.analyst_name,email:distributor.analyst_email},
+          ].filter(contact=>contact.name&&contact.email),
+        }:form.snapshot;
         await client.query(`INSERT INTO csi_submissions(id,reference,distributor_id,invitation_id,version,form_version,form_snapshot,answers,company_name,country,pic_name,pic_email,port_of_discharge)
-          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,[id,reference,distributor.id,invitation.id,version,invitation.form_version,JSON.stringify(form.snapshot),JSON.stringify(answers),answers.companyName,answers.country,answers.picName,answers.picEmail,answers.portOfDischarge]);
-        if(invitation.form_version===FORM_VERSION)await saveShipmentDetails(client,id,answers);
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,[id,reference,distributor.id,invitation.id,version,invitation.form_version,JSON.stringify(snapshot),JSON.stringify(answers),answers.companyName,answers.country,answers.picName,answers.picEmail,answers.portOfDischarge??'']);
+        if(isShipment)await saveShipmentDetails(client,id,answers,form.snapshot.fields);
         await client.query(`UPDATE invitations SET state='used',used_at=now(),otp_hash=NULL WHERE id=$1`,[invitation.id]);
-        const address=invitation.form_version===FORM_VERSION?['consigneeBuildingStreet','consigneeDistrict','consigneeCityState','consigneePostalCountry'].map(key=>answers[key]).filter(Boolean).join('\n'):answers.address;
+        const address=isShipment?['consigneeBuildingStreet','consigneeDistrict','consigneeCityState','consigneePostalCountry'].map(key=>answers[key]).filter(Boolean).join('\n'):answers.address;
         await client.query(`UPDATE distributors SET name=$2,country=$3,address=$4,pic_name=$5,pic_phone=$6,updated_at=now() WHERE id=$1`,[distributor.id,answers.companyName,answers.country,address,answers.picName,answers.picPhone]);
         await client.query('INSERT INTO generated_documents(submission_id) VALUES($1)',[id]);
         await client.query(`INSERT INTO outbox_jobs(id,kind,source_id,distributor_id,deduplication_key) VALUES($1,'pdf',$2,$3,$4)`,[randomUUID(),id,distributor.id,`pdf:${id}`]);

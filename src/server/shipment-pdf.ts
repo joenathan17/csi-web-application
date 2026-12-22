@@ -1,11 +1,12 @@
 import PDFDocument from 'pdfkit';
+import {isFieldVisible,ttBalanceNote} from '../shared/form-display.ts';
 import type {FormField} from '../shared/form.ts';
 import {formatAnswer} from '../shared/form.ts';
 import type {AppConfig} from './config.ts';
 
 export interface PdfSubmission {
   reference:string;version:number;submitted_at:string|Date;
-  form_snapshot:{version?:string;title?:string;organization?:string;layout?:string;sections?:readonly string[];fields:readonly FormField[]};
+  form_snapshot:{version?:string;title?:string;organization?:string;layout?:string;sections?:readonly string[];fields:readonly FormField[];teamContacts?:readonly {role:string;name:string;email:string}[]};
   answers:Record<string,unknown>;
 }
 
@@ -32,15 +33,28 @@ export async function renderShipmentPdf(config:AppConfig,submission:PdfSubmissio
     document.rect(left,y,width,height).fill('#edf1f6');document.fillColor('#172c45').text(text,left+6,y+3,{width:width-12});y+=height+1;
   };
   page();
-  const fields=submission.form_snapshot.fields.filter(field=>field.pdf!==false);
-  for(const field of fields){
-    if(field.visibleWhen&&submission.answers[field.visibleWhen.key]!==field.visibleWhen.equals)continue;
+  const {form_snapshot:snapshot,answers}=submission;
+  const listDocuments=snapshot.layout==='shipment-instruction-2';
+  const rows=snapshot.fields
+    .filter(field=>field.pdf!==false&&isFieldVisible(field.visibleWhen,answers))
+    .map(field=>{
+      const answer=answers[field.key];
+      const value=listDocuments&&field.type==='multiselect'&&Array.isArray(answer)&&answer.length
+        ? answer.map((item,index)=>`${index+1}. ${item}`).join('\n')
+        : formatAnswer(answer);
+      const note=field.showPaymentBalance?ttBalanceNote(answers):'';
+      return {label:field.label,section:field.section,value:note?value+'\n'+note:value};
+    });
+  for(const contact of snapshot.teamContacts??[]){
+    rows.push({label:contact.role,section:'Regional Contacts',value:`${contact.name}\n${contact.email}`});
+  }
+  for(const field of rows){
     if(field.section!==section){
       if((submission.form_snapshot.sections??[]).indexOf(field.section)===7){page();document.fontSize(10).fillColor('#172c45').text('Please check below requirement:',left,y);y+=22;}
       section=field.section;heading(section);
     }
     document.fontSize(8.5);
-    const value=plain(formatAnswer(submission.answers[field.key])).replaceAll('—','-').trimEnd()||'-';
+    const value=plain(field.value).replaceAll('—','-').trimEnd()||'-';
     // Split long answers into bounded rows so no allowed field can run below the page.
     const lines:string[]=[];
     for(const paragraph of value.split('\n')){

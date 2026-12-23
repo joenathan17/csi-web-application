@@ -2,7 +2,7 @@
 name: csi-integrations
 description: Change CSI email delivery, local/filesystem/IOD storage adapters, durable outbox processing, retries, or remote reconciliation. Form definitions and PDF layout belong to csi-forms.
 metadata:
-  app-version: "0.4.16"
+  app-version: "0.4.17"
 ---
 
 # CSI email and storage integrations
@@ -17,6 +17,6 @@ Read the affected storage/email sections of [integration decisions](../../../doc
 - Nested per-distributor upload folders and `success: true` with `data.fileId` are confirmed. Persist only a validated returned UUID and keep credentials server-side. Once the API accepts an upload and returns `data.fileId`, CSI treats storage as complete; SMB sync is outside CSI's scope. Pre-connect unreachable failures (`IOD_UNREACHABLE`) retry automatically up to five attempts; post-send timeouts, resets, 5xx, and malformed responses remain uncertain (`IOD_OUTCOME_UNKNOWN`) and are not auto-retried. Mail timeout is 60 s; file upload/stream timeout is 30 s. Remote deletion needs `success: true` or a 404 before CSI removes its records.
 - Encrypt queued mail with the configured application key, preserve the key across restarts, and clear completed/cancelled payloads. Mail previews contain credentials and belong only in ignored restricted development storage.
 - Keep manual invitation delivery and the stored verified PIC mailbox. Exclude invitation URLs, OTPs, payloads, and raw provider errors from logs/audits.
-- Local retries use deterministic submission paths. Remote PDF reconciliation requires its recorded SHA-256; unresolved uncertain jobs cannot be blindly repeated. See the reference for timing and retry policy.
+- Local retries use deterministic submission paths. Remote PDF reconciliation requires its recorded SHA-256; unresolved uncertain jobs cannot be blindly repeated: staff resolve them explicitly (`/jobs/:id/resolve`) after checking the outcome. An accepted remote write that CSI failed to record is uncertain, never failed. See the reference for timing and retry policy.
 
 Update the reference when provider uncertainty is resolved; do not copy API manuals into this skill. Example: after the API returns a valid file ID, an SMB outage is handled by its scheduler; CSI retains that ID and does not upload another copy. A timeout before receiving the ID instead needs reconciliation.

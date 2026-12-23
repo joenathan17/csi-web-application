@@ -4,6 +4,7 @@ import {randomUUID,randomBytes} from 'node:crypto';
 import {readdir,readFile,mkdir,rm,writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import pg from 'pg';
+import {createDatabase,transaction} from '../src/server/database.ts';
 import {buildApp} from '../src/server/app.ts';
 import {loadConfig} from '../src/server/config.ts';
 import {hashPassword,decrypt} from '../src/server/security.ts';
@@ -362,6 +363,122 @@ test('CSI application enforces access, immutable history, recoverable processing
       assert.equal((await ok('/settings/distributor-numbering')).nextCode,'1001');
       await pool.query('UPDATE distributor_numbering SET last_issued=$1 WHERE singleton',[Number.MAX_SAFE_INTEGER]);
       assert.equal((await request('/distributors','POST',{...profile,externalCode:''})).statusCode,409);
+    });
+    await t.test('a dropped database connection fails one request without ending the process',async()=>{
+      const lost=[],database=createDatabase(process.env.DATABASE_URL,error=>lost.push(error.code));
+      const drop=async pid=>{await adminPool.query('SELECT pg_terminate_backend($1)',[pid]);await new Promise(resolve=>setTimeout(resolve,200));};
+      const pidOf=async client=>(await client.query('SELECT pg_backend_pid() pid')).rows[0].pid;
+      try{
+        await drop(await pidOf(database));assert.equal(lost.length,1);
+        let first;
+        await assert.rejects(transaction(database,async client=>{first=await pidOf(client);await drop(first);await client.query('SELECT 1');}));
+        assert.notEqual(await transaction(database,pidOf),first,'the broken connection is not reused');
+        await assert.rejects(transaction(database,async()=>{throw new Error('business rule');}),/business rule/);
+        assert.equal(database.idleCount,1,'a healthy connection is kept after a rolled back transaction');
+      }finally{await database.end();}
+    });
+    await t.test('text PostgreSQL cannot store is rejected as a validation error',async()=>{
+      for(const name of ['Bad\u0000name','Bad\ud800name']){
+        const response=await request('/distributors','POST',{...profile,name,externalCode:'BAD'});
+        assert.equal(response.statusCode,400);assert.ok(response.json().fields.name);
+      }
+      const nested=await request('/distributors','POST',{...profile,externalCode:'BAD',analyst:{name:'\u0000',email:'a@example.com'}});
+      assert.equal(nested.statusCode,400);assert.ok(nested.json().fields['analyst.name']);
+      assert.equal((await request('/distributors?q=%00')).statusCode,400);
+      await ok('/distributors','POST',{...profile,name:'Emoji 🚢 株式会社',externalCode:'GOOD-TEXT'});
+    });
+    // Separate addresses keep these flows clear of the per-address limits exercised above.
+    let customerAddress=1;
+    async function openFor(target){
+      const invite=await ok(`/distributors/${target}/invitations`,'POST',{method:'manual'}),remoteAddress=`100.64.0.${customerAddress++}`;
+      const call=(route,method,payload,actor)=>app.inject({method,url:`${prefix}${route}`,remoteAddress,headers:actor?{cookie:actor.cookie,'x-csrf-token':actor.csrf}:{},...(payload?{payload}:{})});
+      const token=new URL(invite.url).hash.slice(1),opened=await call('/public/open','POST',{token});assert.equal(opened.statusCode,200);
+      const emails=async()=>(await pool.query(`SELECT * FROM outbox_jobs WHERE source_id=$1 AND kind='email' ORDER BY created_at`,[invite.id])).rows;
+      const codeOf=job=>decrypt(job.encrypted_payload,config.encryptionKey).text.match(/\b\d{6}\b/)[0];
+      return{invite,token,call,emails,codeOf,actor:{cookie:opened.headers['set-cookie'].split(';')[0],csrf:opened.json().csrf}};
+    }
+    const maxAge=response=>Number(/Max-Age=(\d+)/.exec(response.headers['set-cookie'])[1]);
+    const secondsLeft=async id=>(await pool.query('SELECT extract(epoch FROM expires_at-now())::float s FROM public_sessions WHERE invitation_id=$1',[id])).rows[0].s;
+    await t.test('a verified customer gets hours, not minutes, to finish and is told how to continue afterwards',async()=>{
+      const target=(await ok('/distributors','POST',{...profile,name:'Slow customer',externalCode:'SLOW'})).id;
+      const flow=await openFor(target);assert.ok(await secondsLeft(flow.invite.id)<=1800);
+      const verified=await flow.call('/public/code/verify','POST',{code:flow.codeOf((await flow.emails())[0])},flow.actor);
+      assert.equal(verified.statusCode,200);assert.equal(verified.headers['set-cookie'].split(';')[0],flow.actor.cookie);
+      const left=await secondsLeft(flow.invite.id);assert.ok(left>4*3600-60&&left<=4*3600);assert.ok(Math.abs(maxAge(verified)-left)<60);
+      const secondTab=await flow.call('/public/open','POST',{token:flow.token},{...flow.actor});
+      assert.ok(maxAge(secondTab)>4*3600-60,'a second tab must not shorten the cookie');
+      await pool.query(`UPDATE public_sessions SET expires_at=now()-interval '1 second' WHERE invitation_id=$1`,[flow.invite.id]);
+      const late=await flow.call('/public/submit','POST',answers,flow.actor);assert.equal(late.statusCode,410);assert.equal(late.json().code,'SESSION_ENDED');
+      // The session never outlives the invitation.
+      const short=await openFor(target);await pool.query(`UPDATE invitations SET expires_at=now()+interval '10 minutes' WHERE id=$1`,[short.invite.id]);
+      const soon=await short.call('/public/code/verify','POST',{code:short.codeOf((await short.emails())[0])},short.actor);
+      assert.equal(soon.statusCode,200);assert.ok(maxAge(soon)<=600);assert.ok(await secondsLeft(short.invite.id)<=600);
+    });
+    await t.test('retrying a code email never sends a replaced or expired code',async()=>{
+      const target=(await ok('/distributors','POST',{...profile,name:'Stale code',externalCode:'STALE'})).id;
+      await pool.query(`UPDATE outbox_jobs SET status='cancelled',encrypted_payload=NULL WHERE status='queued'`);
+      const flow=await openFor(target),[first]=await flow.emails();
+      const run=async id=>{await ok(`/jobs/${id}/retry`,'POST',{});await worker.runOnce();return(await pool.query('SELECT status FROM outbox_jobs WHERE id=$1',[id])).rows[0].status;};
+      const fail=id=>pool.query(`UPDATE outbox_jobs SET status='failed' WHERE id=$1`,[id]);
+      await fail(first.id);await pool.query(`UPDATE invitations SET otp_sent_at=now()-interval '2 minutes' WHERE id=$1`,[flow.invite.id]);
+      assert.equal((await flow.call('/public/code/resend','POST',undefined,flow.actor)).statusCode,200);
+      const second=(await flow.emails())[1];await fail(second.id);
+      assert.equal(await run(first.id),'cancelled');
+      await pool.query(`UPDATE invitations SET otp_expires_at=now()-interval '1 second' WHERE id=$1`,[flow.invite.id]);
+      assert.equal(await run(second.id),'cancelled');
+      await pool.query(`UPDATE invitations SET otp_sent_at=now()-interval '2 minutes' WHERE id=$1`,[flow.invite.id]);
+      assert.equal((await flow.call('/public/code/resend','POST',undefined,flow.actor)).statusCode,200);
+      const third=(await flow.emails())[2];await fail(third.id);assert.equal(await run(third.id),'completed','a current code can still be retried');
+    });
+    await t.test('uncertain jobs can be resolved, and accepted remote work is never repeated blindly',async()=>{
+      const target=(await ok('/distributors','POST',{...profile,name:'Uncertain work',externalCode:'UNCERTAIN'})).id;
+      await pool.query(`UPDATE outbox_jobs SET status='cancelled',encrypted_payload=NULL WHERE status='queued'`);
+      const flow=await openFor(target);const status=async id=>(await pool.query('SELECT * FROM outbox_jobs WHERE id=$1',[id])).rows[0];
+      const [email]=await flow.emails();
+      assert.equal((await flow.call('/public/code/verify','POST',{code:flow.codeOf(email)},flow.actor)).statusCode,200);
+      await pool.query(`UPDATE outbox_jobs SET status='uncertain' WHERE id=$1`,[email.id]);
+      assert.equal((await request(`/jobs/${email.id}/resolve`,'POST',{outcome:'delivered'},users.approver)).statusCode,403);
+      assert.equal((await request(`/jobs/${email.id}/resolve`,'POST',{outcome:'not_stored'})).statusCode,409);
+      await ok(`/jobs/${email.id}/resolve`,'POST',{outcome:'delivered'},users.logistics);
+      const closed=await status(email.id);assert.equal(closed.status,'completed');assert.ok(closed.completed_at);assert.equal(closed.encrypted_payload,null);
+      assert.equal((await request(`/jobs/${email.id}/resolve`,'POST',{outcome:'delivered'})).statusCode,409);
+      await pool.query(`UPDATE outbox_jobs SET status='uncertain' WHERE id=$1`,[email.id]);
+      await ok(`/jobs/${email.id}/resolve`,'POST',{outcome:'not_delivered'});assert.equal((await status(email.id)).status,'cancelled');
+      assert.equal((await pool.query(`SELECT count(*)::int n FROM audit_events WHERE action='job.resolved'`)).rows[0].n,2);
+      await pool.query('UPDATE invitations SET form_version=$2 WHERE id=$1',[flow.invite.id,'sample-1']);
+      assert.equal((await flow.call('/public/submit','POST',answers,flow.actor)).statusCode,200);
+      const pdf=(await pool.query(`SELECT * FROM outbox_jobs WHERE distributor_id=$1 AND kind='pdf'`,[target])).rows[0];
+      const document=async()=>(await pool.query('SELECT * FROM generated_documents WHERE submission_id=$1',[pdf.source_id])).rows[0];
+      const logger=createApplicationLogger();logger.level='silent';const original=globalThis.fetch;let uploads=0;
+      const remote=createWorker(pool,{...config,storageDriver:'iod',iodBaseUrl:'https://provider.example',iodNestedPaths:true,iodUploadIdPath:'data.fileId'},logger);
+      await pool.query(`CREATE FUNCTION reject_stored_fixture() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.status='stored' THEN RAISE EXCEPTION 'fixture rejection'; END IF; RETURN NEW; END; $$; CREATE TRIGGER reject_stored_fixture BEFORE UPDATE ON generated_documents FOR EACH ROW EXECUTE FUNCTION reject_stored_fixture()`);
+      globalThis.fetch=async()=>{uploads++;return Response.json({success:true,data:{fileId:randomUUID()}});};
+      try{
+        await remote.runOnce();assert.equal(uploads,1);
+        assert.equal((await status(pdf.id)).status,'uncertain');assert.equal((await status(pdf.id)).error_code,'RESULT_NOT_RECORDED');assert.equal((await document()).status,'uncertain');
+        assert.equal((await request(`/jobs/${pdf.id}/retry`,'POST',{})).statusCode,409);
+        await pool.query('DROP TRIGGER reject_stored_fixture ON generated_documents; DROP FUNCTION reject_stored_fixture()');
+        assert.equal((await request(`/jobs/${pdf.id}/resolve`,'POST',{outcome:'not_stored'},users.logistics)).statusCode,403);
+        await ok(`/jobs/${pdf.id}/resolve`,'POST',{outcome:'not_stored'});assert.equal((await document()).status,'queued');
+        await remote.runOnce();assert.equal(uploads,2);assert.equal((await status(pdf.id)).status,'completed');assert.equal((await document()).status,'stored');
+      }finally{globalThis.fetch=original;}
+    });
+    await t.test('an approved deletion can be cancelled until it starts removing files',async()=>{
+      const target=(await ok('/distributors','POST',{...profile,name:'Cancelled deletion',externalCode:'CANCEL'})).id;
+      await ok(`/distributors/${target}/archive`,'POST',{reason:'Archive for test'});
+      const approve=async()=>{const {id}=await ok(`/distributors/${target}/deletion-request`,'POST',{reason:'Synthetic test cleanup'});
+        assert.equal((await request(`/deletions/${id}/cancel`,'POST',{})).statusCode,409,'a pending request is rejected, not cancelled');
+        await ok(`/deletions/${id}/decision`,'POST',{decision:'approved'},users.approver);return id;};
+      const first=await approve();
+      await ok(`/deletions/${first}/cancel`,'POST',{},users.approver);
+      assert.equal((await request(`/deletions/${first}/execute`,'POST',{confirmed:true})).statusCode,409);
+      await ok(`/distributors/${target}/restore`,'POST',{});await ok(`/distributors/${target}/archive`,'POST',{reason:'Archive for test'});
+      const second=await approve();
+      await pool.query(`CREATE FUNCTION reject_delete_fixture() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'fixture rejection'; END; $$; CREATE TRIGGER reject_delete_fixture BEFORE DELETE ON distributors FOR EACH ROW EXECUTE FUNCTION reject_delete_fixture()`);
+      assert.equal((await request(`/deletions/${second}/execute`,'POST',{confirmed:true})).statusCode,500);
+      await pool.query('DROP TRIGGER reject_delete_fixture ON distributors; DROP FUNCTION reject_delete_fixture()');
+      assert.equal((await request(`/deletions/${second}/cancel`,'POST',{})).statusCode,409,'files may already be gone');
+      await ok(`/deletions/${second}/execute`,'POST',{confirmed:true});
     });
     await t.test('disabling a staff account immediately invalidates its sessions',async()=>{
       await ok(`/users/${users.viewer.id}`,'PUT',{active:false,role:'viewer'});

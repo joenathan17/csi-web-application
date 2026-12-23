@@ -92,7 +92,7 @@ Follow the steps in order to set up CSI, invite a distributor’s PIC, receive a
 ## Step 7 — PIC verifies email and completes the CSI
 
 1. The PIC opens the invitation before it expires. If the link has expired or was revoked, ask Logistics for a replacement.
-2. The PIC retrieves the six-digit code sent to the verified email address, enters it on **Check your inbox**, and selects **Verify email**. Codes expire after ten minutes and allow five attempts. Selecting **Send a new code** invalidates the earlier code.
+2. The PIC retrieves the six-digit code sent to the verified email address, enters it on **Check your inbox**, and selects **Verify email**. Codes expire after ten minutes and allow five attempts. Selecting **Send a new code** invalidates the earlier code. After verification, submit the form within four hours; later, reopen the invitation link and verify again.
 3. On **Customer Shipment Instruction**, work through the form from top to bottom. Complete every field marked with an asterisk and check each party, address, port, and shipment detail.
 4. Fill in the fifteen template sections: bill-to party; consignee; first and second notify parties; ports and destination; forwarder; document recipient; payment term; pricing term; buyer bank information; ocean freight; bill of lading; shipping documents; shipping mark; and other requirements. (The form has fifteen sections; follow the displayed section headings if the template wording changes.)
 5. For **T/T**, enter the number of days after the invoice date. For **L/C**, no T/T days are needed. Select the required shipping documents and enter additional document names when applicable.
@@ -136,7 +136,7 @@ Follow the steps in order to set up CSI, invite a distributor’s PIC, receive a
 1. Select **Processing** in the sidebar.
 2. Review job status and open **Needs attention** when you need to focus on failed or uncertain jobs. Select **Refresh** to load the latest status.
 3. For a job marked **Failed**, a Logistics user can select **Retry** after checking the error.
-4. For a job marked **Uncertain**, stop and ask an administrator or support contact to investigate before retrying. The external service may have completed the operation even though CSI did not receive confirmation.
+4. For a job marked **Uncertain**, stop and ask an administrator or support contact to investigate before retrying. The external service may have completed the operation even though CSI did not receive confirmation. For an email, ask the recipient, then select **Resolve** and record whether it arrived. For a PDF, an administrator selects **Reconcile file** when the file service has it, or **Upload again** only after confirming that it does not.
 5. Remember that processing is separate from CSI acceptance: a saved receipt remains valid even if PDF or email processing fails. A stored PDF does not prove downstream SMB synchronization completed.
 
 ![Desktop processing jobs](guide-step-10-processing.png)
@@ -148,7 +148,7 @@ Follow the steps in order to set up CSI, invite a distributor’s PIC, receive a
 1. Open the distributor profile and select **Archive** first. Enter a reason and confirm.
 2. Select **Request permanent deletion** on the archived profile and enter a specific reason.
 3. A different eligible person opens **Deletion approvals**, reviews the distributor and reason, and selects **Approve** or rejects the request. A requester cannot approve their own request.
-4. After approval, a Logistics manager or administrator opens the approved request and selects **Delete permanently**, then confirms.
+4. After approval, a Logistics manager or administrator opens the approved request and selects **Delete permanently**, then confirms. Until deletion starts, **Cancel deletion** withdraws the approval so the distributor can be restored.
 5. Permanent deletion removes distributor data, CSI versions, and stored PDFs. Backup copies follow the company’s separate retention policy.
 
 ![Desktop deletion approvals](guide-step-11-approvals.png)

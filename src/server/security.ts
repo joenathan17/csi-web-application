@@ -47,4 +47,5 @@ export class AppError extends Error {
   statusCode:number; code:string;
   constructor(statusCode:number,code:string,message:string) { super(message); this.statusCode=statusCode; this.code=code; }
 }
+export const sessionEnded = () => new AppError(410,'SESSION_ENDED','Your secure session has ended. Reopen the link from your invitation to continue.');
 export const invalidLink = () => new AppError(410,'LINK_UNAVAILABLE','This invitation is unavailable. Please ask Logistics for a new link.');

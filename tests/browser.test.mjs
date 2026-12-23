@@ -24,6 +24,7 @@ test('desktop and mobile staff/customer workflow reaches a saved CSI and downloa
     for(const[id,code,deleted]of [[archived,'REFLOW-ARCHIVED',true],[longProfile,'REFLOW-ACTIVE',false]])await pool.query(`INSERT INTO distributors(id,external_code,name,country,pic_name,pic_email,storage_folder,deleted_at,status) VALUES($1::uuid,$2,$3,$4,$5,$6,($1::uuid)::text,CASE WHEN $7 THEN now() END,CASE WHEN $7 THEN 'inactive' ELSE 'active' END)`,[id,code,'International Distribution '+('LongName'.repeat(15)),'United Arab Emirates','International Contact With A Long Name','long-distributor-mailbox-for-responsive-table-testing@example.com',deleted]);
     await pool.query('INSERT INTO deletion_requests(id,target_id,requester_id,reason) VALUES($1,$2,$3,$4)',[randomUUID(),archived,approver,'Synthetic deletion request with a long reason. '+('UnbrokenContent'.repeat(12))]);
     await pool.query(`INSERT INTO outbox_jobs(id,kind,source_id,distributor_id,deduplication_key,status,error_code) VALUES($1::uuid,'email',$2,$3,($1::uuid)::text,'failed','SYNTHETIC_RETRY_CHECK')`,[randomUUID(),randomUUID(),archived]);
+    for(const kind of ['email','pdf'])await pool.query(`INSERT INTO outbox_jobs(id,kind,source_id,distributor_id,deduplication_key,status,error_code) VALUES($1::uuid,$2,$3,$4,($1::uuid)::text,'uncertain','SYNTHETIC_UNCERTAIN')`,[randomUUID(),kind,randomUUID(),archived]);
     instance=await buildApp(config,{database:pool,quiet:true});const address=await instance.app.listen({host:'127.0.0.1',port:0});config.publicBaseUrl=`${address}/CSI/`;
     browser=await chromium.launch({channel:process.env.BROWSER_CHANNEL??(process.platform==='win32'?'msedge':'chromium'),headless:true});
     const version=JSON.parse(await readFile(new URL('../package.json',import.meta.url),'utf8')).version;
@@ -238,6 +239,17 @@ test('desktop and mobile staff/customer workflow reaches a saved CSI and downloa
     assert.equal((await downloaded).suggestedFilename(),'active-distributors.csv');await waitReady(page);await page.unroute(exportUrl,holdDownload);
     const failDownload=route=>route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({message:'Synthetic download failure'})});await page.route(exportUrl,failDownload);
     await page.getByRole('link',{name:'Excel',exact:true}).click();await page.getByRole('alert').waitFor();await waitReady(page);assert.equal(await page.locator('dialog.activity-dialog[open]').count(),0);await page.unroute(exportUrl,failDownload);
+    // Staff can close uncertain work and withdraw an approved deletion.
+    const uncertain=async()=>(await pool.query(`SELECT kind,status FROM outbox_jobs WHERE deduplication_key IN (SELECT id::text FROM outbox_jobs WHERE distributor_id=$1) AND (error_code='SYNTHETIC_UNCERTAIN' OR status IN ('completed','queued')) AND distributor_id=$1 ORDER BY kind`,[archived])).rows;
+    await page.goto(address+'/CSI/jobs?status=attention');await page.getByRole('button',{name:'Resolve',exact:true}).click();
+    await page.getByRole('dialog').getByRole('combobox').selectOption('delivered');await page.getByRole('dialog').getByRole('button',{name:'Resolve email'}).click();
+    await page.getByRole('button',{name:'Resolve',exact:true}).waitFor({state:'detached'});await page.getByRole('dialog').waitFor({state:'detached'});
+    await page.getByRole('button',{name:'Upload again',exact:true}).click();await page.getByRole('dialog').getByRole('checkbox').check();await page.getByRole('dialog').getByRole('button',{name:'Upload again'}).click();
+    await page.getByRole('dialog').waitFor({state:'detached'});await page.getByRole('button',{name:'Upload again',exact:true}).waitFor({state:'detached'});
+    assert.deepEqual(await uncertain(),[{kind:'email',status:'completed'},{kind:'pdf',status:'queued'}]);
+    await page.goto(address+'/CSI/approvals');await page.getByRole('button',{name:'Approve',exact:true}).click();await page.getByRole('dialog').getByRole('button',{name:'Confirm decision'}).click();await page.getByRole('dialog').waitFor({state:'detached'});
+    await page.getByRole('button',{name:'Cancel deletion',exact:true}).click();await page.getByRole('dialog').getByRole('button',{name:'Cancel deletion'}).click();await page.getByRole('dialog').waitFor({state:'detached'});
+    await page.getByRole('button',{name:'Cancel deletion',exact:true}).waitFor({state:'detached'});assert.equal((await pool.query('SELECT status FROM deletion_requests WHERE target_id=$1',[archived])).rows[0].status,'rejected');
     // 320 CSS pixels also exercises the layout space of a 1280px window at 400% zoom.
     const tableRoutes=['/CSI/','/CSI/distributors',profilePath,'/CSI/reports','/CSI/jobs','/CSI/approvals','/CSI/users','/CSI/activity'];
     for(const route of tableRoutes){

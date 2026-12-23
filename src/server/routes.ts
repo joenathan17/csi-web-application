@@ -6,16 +6,16 @@ import type { Database } from './database.ts';
 import { transaction } from './database.ts';
 import type { AppConfig } from './config.ts';
 import { createAccess,checkOrigin,setSessionCookie,cookieOptions,userView } from './access.ts';
-import { secret,digest,hashPassword,verifyPassword,otpDigest,AppError,invalidLink } from './security.ts';
+import { secret,digest,hashPassword,verifyPassword,otpDigest,AppError,invalidLink,sessionEnded } from './security.ts';
 import { recordAudit } from './audit.ts';
 import { createDistributorServices,lockDistributor,revokeInvitations,issueCode } from './distributors.ts';
-import {formForVersion,prefillForm,ROLES} from '../shared/form.ts';
+import {formForVersion,prefillForm,ROLES,ROLE_PERMISSIONS} from '../shared/form.ts';
 import { createIntegrations,scopedPath,IntegrationError } from './integrations.ts';
 import {exportRows,withFormAnswers,ACTIVE_COLUMNS,HISTORY_COLUMNS} from './reports.ts';
 import { createHash } from 'node:crypto';
 import { numberingStatus,initializeNumbering,MAX_DISTRIBUTOR_NUMBER } from './numbering.ts';
 import { usernameSchema } from './usernames.ts';
-import { PASSWORD_MIN_LENGTH,PASSWORD_MAX_LENGTH } from '../shared/access.ts';
+import { PASSWORD_MIN_LENGTH,PASSWORD_MAX_LENGTH,VERIFIED_SESSION_HOURS } from '../shared/access.ts';
 import { createLoginThrottle } from './login-throttle.ts';
 
 const idSchema=z.string().uuid();
@@ -143,7 +143,7 @@ export async function registerRoutes(app:FastifyInstance,database:Database,confi
     const{user}=await access.staff(request,'manage');const id=idOf(request.params);
     await transaction(database,async client=>{
       const row=await lockDistributor(client,id,true);if(!row.deleted_at)throw new AppError(409,'NOT_ARCHIVED','This distributor is not archived.');
-      if((await client.query(`SELECT 1 FROM deletion_requests WHERE target_id=$1 AND status IN ('approved','failed')`,[id])).rowCount)throw new AppError(409,'DELETION_APPROVED','Resolve the approved deletion before restoring this distributor.');
+      if((await client.query(`SELECT 1 FROM deletion_requests WHERE target_id=$1 AND status IN ('approved','failed')`,[id])).rowCount)throw new AppError(409,'DELETION_APPROVED','Cancel the approved deletion before restoring this distributor. A deletion that has started must be completed.');
       await client.query(`UPDATE distributors SET deleted_at=NULL,status='inactive',updated_at=now() WHERE id=$1`,[id]);
       await client.query(`UPDATE deletion_requests SET status='rejected' WHERE target_id=$1 AND status='pending'`,[id]);
       await recordAudit(client,{actorKind:'staff',actorId:user.id,action:'distributor.restored',entityType:'distributor',entityId:id,context:{newStatus:'inactive'}});
@@ -227,6 +227,21 @@ export async function registerRoutes(app:FastifyInstance,database:Database,confi
       await recordAudit(client,{actorKind:'staff',actorId:user.id,action:'job.retried',entityType:'job',entityId:id,context:{reasonCode:'MANUAL_RETRY'}});
     });return{ok:true};
   });
+  // Staff close an uncertain job only after checking its real outcome with the recipient or provider.
+  app.post(`${p}/jobs/:id/resolve`,async request=>{
+    const{user}=await access.staff(request,'manage');const id=idOf(request.params);
+    const {outcome}=z.object({outcome:z.enum(['delivered','not_delivered','not_stored'])}).strict().parse(request.body);
+    await transaction(database,async client=>{
+      const row=(await client.query('SELECT * FROM outbox_jobs WHERE id=$1 FOR UPDATE',[id])).rows[0];
+      if(!row||row.status!=='uncertain'||(row.kind==='pdf')!==(outcome==='not_stored'))throw new AppError(409,'RESOLUTION_UNAVAILABLE','This job cannot be resolved this way. Refresh the list and try again.');
+      if(row.kind==='pdf'){
+        if(!ROLE_PERMISSIONS[user.role].includes('settings'))throw new AppError(403,'PERMISSION_DENIED','Only an administrator can upload an uncertain PDF again.');
+        await client.query(`UPDATE outbox_jobs SET status='queued',attempts=0,error_code=NULL,next_attempt_at=now() WHERE id=$1`,[id]);
+        await client.query(`UPDATE generated_documents SET status='queued',error_code=NULL,updated_at=now() WHERE submission_id=$1`,[row.source_id]);
+      }else await client.query(`UPDATE outbox_jobs SET status=$2,completed_at=CASE WHEN $2='completed' THEN now() END,error_code=NULL,encrypted_payload=NULL WHERE id=$1`,[id,outcome==='delivered'?'completed':'cancelled']);
+      await recordAudit(client,{actorKind:'staff',actorId:user.id,action:'job.resolved',entityType:'job',entityId:id,context:{reasonCode:`STAFF_CONFIRMED_${outcome.toUpperCase()}`}});
+    });return{ok:true};
+  });
   app.post(`${p}/jobs/:id/reconcile`,async request=>{
     const{user}=await access.staff(request,'settings');const id=idOf(request.params);const body=z.object({fileId:z.string().uuid()}).strict().parse(request.body);
     const row=(await database.query(`SELECT j.*,p.sha256 FROM outbox_jobs j JOIN generated_documents p ON p.submission_id=j.source_id WHERE j.id=$1 AND j.kind='pdf' AND j.status='uncertain'`,[id])).rows[0];
@@ -234,6 +249,8 @@ export async function registerRoutes(app:FastifyInstance,database:Database,confi
     const bytes=await integrations.readPdf({storage_driver:'iod',file_path:null,file_id:body.fileId});
     if(createHash('sha256').update(bytes).digest('hex')!==row.sha256)throw new AppError(409,'FILE_MISMATCH','This file does not match the submitted document.');
     await transaction(database,async client=>{
+      const current=(await client.query('SELECT status FROM outbox_jobs WHERE id=$1 FOR UPDATE',[id])).rows[0];
+      if(current?.status!=='uncertain')throw new AppError(409,'RECONCILIATION_UNAVAILABLE','This job cannot be reconciled with a remote file.');
       await client.query(`UPDATE generated_documents SET status='stored',storage_driver='iod',file_id=$2,error_code=NULL,smb_status='unknown',updated_at=now() WHERE submission_id=$1`,[row.source_id,body.fileId]);
       await client.query(`UPDATE outbox_jobs SET status='completed',completed_at=now(),error_code=NULL WHERE id=$1`,[id]);
       await recordAudit(client,{actorKind:'staff',actorId:user.id,action:'pdf.reconciled',entityType:'submission',entityId:row.source_id});
@@ -262,11 +279,21 @@ export async function registerRoutes(app:FastifyInstance,database:Database,confi
       await recordAudit(client,{actorKind:'staff',actorId:user.id,action:`deletion.${body.decision}`,entityType:'distributor',entityId:row.target_id,context:{newStatus:body.decision}});
     });return{ok:true};
   });
+  app.post(`${p}/deletions/:id/cancel`,async request=>{
+    const{user}=await access.staff(request);const id=idOf(request.params);
+    if(!ROLE_PERMISSIONS[user.role].some(permission=>permission==='manage'||permission==='approve'))throw new AppError(403,'PERMISSION_DENIED','Your role does not allow this action.');
+    await transaction(database,async client=>{
+      const row=(await client.query('SELECT * FROM deletion_requests WHERE id=$1 FOR UPDATE',[id])).rows[0];
+      if(!row||row.status!=='approved')throw new AppError(409,'CANCELLATION_UNAVAILABLE','Only an approved deletion that has not started can be cancelled.');
+      await client.query(`UPDATE deletion_requests SET status='rejected' WHERE id=$1`,[id]);
+      await recordAudit(client,{actorKind:'staff',actorId:user.id,action:'deletion.cancelled',entityType:'distributor',entityId:row.target_id,context:{previousStatus:'approved',newStatus:'rejected'}});
+    });return{ok:true};
+  });
   const executingDeletions=new Set<string>();
   app.post(`${p}/deletions/:id/execute`,async request=>{
     const{user}=await access.staff(request,'manage');const id=idOf(request.params);z.object({confirmed:z.literal(true)}).strict().parse(request.body);
     if(executingDeletions.has(id))throw new AppError(409,'DELETION_IN_PROGRESS','Permanent deletion is already running for this request.');
-    executingDeletions.add(id);
+    executingDeletions.add(id);let started=false;
     try {
       const plan=await transaction(database,async client=>{
         const deletion=(await client.query('SELECT * FROM deletion_requests WHERE id=$1 FOR UPDATE',[id])).rows[0];
@@ -276,8 +303,11 @@ export async function registerRoutes(app:FastifyInstance,database:Database,confi
         if(jobs.some(job=>job.status==='processing'||(job.kind==='pdf'&&job.status==='uncertain')))throw new AppError(409,'PROCESSING_UNRESOLVED','Resolve processing or uncertain PDF work before permanent deletion.');
         await client.query(`UPDATE outbox_jobs SET status='cancelled',encrypted_payload=NULL WHERE distributor_id=$1 AND status='queued'`,[distributor.id]);
         const files=(await client.query(`SELECT p.* FROM generated_documents p JOIN csi_submissions s ON s.id=p.submission_id WHERE s.distributor_id=$1`,[distributor.id])).rows;
+        // Recorded before any file is removed: from here the deletion can only be completed, not cancelled.
+        await client.query(`UPDATE deletion_requests SET status='failed',error_code='DELETE_INCOMPLETE' WHERE id=$1`,[id]);
         return{distributorId:distributor.id as string,storageFolder:distributor.storage_folder as string,files,emailJobIds:jobs.filter(job=>job.kind==='email').map(job=>job.id as string)};
       });
+      started=true;
       for(const file of plan.files){
         if(file.file_id)await integrations.deletePdf(file);
         else if(config.storageDriver==='local'||config.storageDriver==='filesystem')await integrations.deletePdf({storage_driver:config.storageDriver,file_id:file.submission_id,file_path:`csi/${plan.storageFolder}/${file.submission_id}.pdf`});
@@ -294,7 +324,7 @@ export async function registerRoutes(app:FastifyInstance,database:Database,confi
         await recordAudit(client,{actorKind:'staff',actorId:user.id,action:'deletion.completed',entityType:'distributor',entityId:distributor.id,context:{newStatus:'deleted'}});
       });
     }catch(error){
-      if(error instanceof IntegrationError || !(error instanceof AppError))await database.query(`UPDATE deletion_requests SET status='failed',error_code='DELETE_FAILED' WHERE id=$1 AND status IN ('approved','failed')`,[id]);
+      if(started&&!(error instanceof AppError))await database.query(`UPDATE deletion_requests SET status='failed',error_code='DELETE_FAILED' WHERE id=$1 AND status IN ('approved','failed')`,[id]);
       throw error;
     }finally{executingDeletions.delete(id);}
     return{ok:true};
@@ -308,7 +338,7 @@ export async function registerRoutes(app:FastifyInstance,database:Database,confi
   // Public endpoints deliberately use a separate cookie and never expose staff resources.
   app.post(`${p}/public/open`,{config:{rateLimit:{max:15,timeWindow:'1 minute'}}},async(request,reply)=>{
     checkOrigin(request,config);const body=z.object({token:z.string().regex(/^[A-Za-z0-9_-]{43}$/)}).strict().parse(request.body);
-    const session=await services.open(body.token,request.cookies.csi_public);setSessionCookie(reply,config,'csi_public',session.token,1800);
+    const session=await services.open(body.token,request.cookies.csi_public);setSessionCookie(reply,config,'csi_public',session.token,session.seconds);
     return{csrf:session.csrf};
   });
   app.get(`${p}/public/session`,async request=>{
@@ -337,21 +367,30 @@ export async function registerRoutes(app:FastifyInstance,database:Database,confi
       await issueCode(client,config,invitation);
     });return{ok:true};
   });
-  app.post(`${p}/public/code/verify`,{config:{rateLimit:{max:12,timeWindow:'10 minutes'}}},async request=>{
+  app.post(`${p}/public/code/verify`,{config:{rateLimit:{max:12,timeWindow:'10 minutes'}}},async(request,reply)=>{
     const session=await access.publicSession(request);const body=z.object({code:z.string().regex(/^\d{6}$/)}).strict().parse(request.body);
-    const valid=await transaction(database,async client=>{
+    const seconds=await transaction(database,async client=>{
       await lockDistributor(client,session.distributor_id);
       const invitation=(await client.query('SELECT * FROM invitations WHERE id=$1 FOR UPDATE',[session.invitation_id])).rows[0];
       if(invitation.state!=='active'||new Date(invitation.expires_at)<=new Date())throw invalidLink();
-      if(!invitation.otp_hash||new Date(invitation.otp_expires_at)<=new Date()||invitation.otp_attempts>=5)return false;
+      if(!invitation.otp_hash||new Date(invitation.otp_expires_at)<=new Date()||invitation.otp_attempts>=5)return 0;
       const candidate=otpDigest(invitation.id,body.code,config.encryptionKey);
       const matches=timingSafeEqual(Buffer.from(candidate,'hex'),Buffer.from(invitation.otp_hash,'hex'));
       await client.query('UPDATE invitations SET otp_attempts=otp_attempts+1 WHERE id=$1',[invitation.id]);
-      if(matches){await client.query('UPDATE public_sessions SET verified_at=now() WHERE id=$1',[session.id]);await client.query('UPDATE invitations SET otp_hash=NULL WHERE id=$1',[invitation.id]);}
+      let remaining=0;
+      if(matches){
+        // The form is long: give a verified customer time to finish it, within the invitation's own expiry.
+        const verified=(await client.query(`UPDATE public_sessions SET verified_at=now(),expires_at=LEAST(now()+$2*interval '1 hour',$3) WHERE id=$1
+          RETURNING GREATEST(1,floor(extract(epoch FROM expires_at-now())))::int seconds`,[session.id,VERIFIED_SESSION_HOURS,invitation.expires_at])).rows[0];
+        if(!verified)throw sessionEnded();
+        remaining=verified.seconds;
+        await client.query('UPDATE invitations SET otp_hash=NULL WHERE id=$1',[invitation.id]);
+      }
       await recordAudit(client,{actorKind:'public',action:matches?'mailbox.verified':'mailbox.verification_rejected',entityType:'invitation',entityId:invitation.id,context:{outcome:matches?'succeeded':'rejected'}});
-      return matches;
+      return remaining;
     });
-    if(!valid)throw new AppError(400,'INVALID_CODE','The code is incorrect, expired, or has reached its attempt limit. Request a new code.');
+    if(!seconds)throw new AppError(400,'INVALID_CODE','The code is incorrect, expired, or has reached its attempt limit. Request a new code.');
+    setSessionCookie(reply,config,'csi_public',request.cookies.csi_public!,seconds);
     return{ok:true};
   });
   app.post(`${p}/public/submit`,{config:{rateLimit:{max:10,timeWindow:'1 minute'}}},async request=>{

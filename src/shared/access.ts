@@ -8,3 +8,5 @@ export type Permission = 'read'|'manage'|'settings'|'users'|'approve';
 export const ROLE_PERMISSIONS:Record<Role,readonly Permission[]> = {
   admin:['read','manage','settings','users','approve'],logistics:['read','manage'],approver:['read','approve'],viewer:['read'],
 };
+/** How long a customer has to finish the form after entering the emailed code. */
+export const VERIFIED_SESSION_HOURS=4;

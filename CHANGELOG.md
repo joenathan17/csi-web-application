@@ -2,6 +2,12 @@
 
 Application versions follow semantic versioning. The SRS has a separate document version.
 
+## [0.4.17] - 2026-12-23
+
+### Changed
+
+- Survive database restarts, give customers four hours to finish, allow cancelling approved deletions and resolving uncertain jobs, and stop stale code emails and repeat uploads
+
 ## [0.4.16] - 2026-12-23
 
 ### Changed

@@ -2,7 +2,7 @@ import type { FastifyRequest,FastifyReply } from 'fastify';
 import type { PoolClient } from 'pg';
 import type { Database } from './database.ts';
 import type { AppConfig } from './config.ts';
-import { AppError,digest,invalidLink } from './security.ts';
+import { AppError,digest,invalidLink,sessionEnded } from './security.ts';
 import { ROLE_PERMISSIONS,type StaffUser,type Permission } from '../shared/form.ts';
 
 export const userView=(row:Record<string,any>):StaffUser=>({id:row.id,username:row.username,email:row.email,displayName:row.display_name,role:row.role});
@@ -37,11 +37,12 @@ export function createAccess(database:Database,config:AppConfig) {
     },
     async publicSession(request:FastifyRequest,client:Pick<PoolClient,'query'>=database,verified=false) {
       const token=request.cookies.csi_public;
-      if(!token || !/^[a-zA-Z0-9_-]{40,100}$/.test(token)) throw invalidLink();
+      if(!token || !/^[a-zA-Z0-9_-]{40,100}$/.test(token)) throw sessionEnded();
       const row=(await client.query(`SELECT ps.*,i.distributor_id,i.state,i.expires_at invitation_expires,i.email,
         i.form_version,d.status distributor_status,d.deleted_at FROM public_sessions ps JOIN invitations i ON i.id=ps.invitation_id
         JOIN distributors d ON d.id=i.distributor_id WHERE ps.secret_hash=$1 AND ps.expires_at>now()`,[digest(token)])).rows[0];
-      if(!row || row.distributor_status!=='active' || row.deleted_at || new Date(row.invitation_expires)<=new Date()) throw invalidLink();
+      if(!row) throw sessionEnded();
+      if(row.distributor_status!=='active' || row.deleted_at || new Date(row.invitation_expires)<=new Date()) throw invalidLink();
       if(verified && !row.verified_at) throw new AppError(403,'VERIFICATION_REQUIRED','Verify your email before opening the form.');
       if(!['GET','HEAD','OPTIONS'].includes(request.method)) {
         checkOrigin(request,config);

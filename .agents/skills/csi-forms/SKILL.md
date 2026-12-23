@@ -2,7 +2,7 @@
 name: csi-forms
 description: Change CSI form versions, field definitions, answer validation/mapping, template translations, or PDF content/layout while preserving historical snapshots. Does not own email delivery or file transport.
 metadata:
-  app-version: "0.4.16"
+  app-version: "0.4.17"
 ---
 
 # CSI forms and PDF content

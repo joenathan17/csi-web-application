@@ -7,7 +7,7 @@ import type { AppConfig } from './config.ts';
 import { recordAudit } from './audit.ts';
 import { queueEmail } from './jobs.ts';
 import { allocateDistributorCode } from './numbering.ts';
-import { AppError,secret,digest,otpDigest,invalidLink } from './security.ts';
+import { AppError,secret,digest,otpDigest,invalidLink,sessionEnded } from './security.ts';
 import {ROLE_PERMISSIONS,formForVersion,FORM_VERSION,FREIGHT_SHIPMENT_VERSION,ADVANCE_SHIPMENT_VERSION,PREVIOUS_SHIPMENT_VERSION,ROUTING_SHIPMENT_VERSION,type StaffUser} from '../shared/form.ts';
 import {saveShipmentDetails} from './shipment-data.ts';
 
@@ -101,7 +101,7 @@ export function createDistributorServices(database:Database,config:AppConfig) {
         if(!formForVersion(invitation.form_version)) throw new AppError(409,'FORM_VERSION_UNAVAILABLE','Please ask Logistics to replace this invitation for the current form.');
         const expiry=new Date(Math.min(Date.now()+30*60000,new Date(invitation.expires_at).getTime()));
         // Tabs of one browser share a cookie: a new session would invalidate the tab already open.
-        const existing=currentSession?(await client.query('SELECT id,csrf_token,verified_at FROM public_sessions WHERE secret_hash=$1 AND invitation_id=$2 AND expires_at>now()',[digest(currentSession),invitation.id])).rows[0]:undefined;
+        const existing=currentSession?(await client.query('SELECT id,csrf_token,verified_at,expires_at FROM public_sessions WHERE secret_hash=$1 AND invitation_id=$2 AND expires_at>now()',[digest(currentSession),invitation.id])).rows[0]:undefined;
         const tokenValue=existing?currentSession:secret(),csrf:string=existing?existing.csrf_token:secret();
         // Other tabs or devices may still be waiting for their code; only bound how many can wait.
         if(existing){
@@ -113,7 +113,9 @@ export function createDistributorServices(database:Database,config:AppConfig) {
         }
         if(!existing?.verified_at && (!invitation.otp_sent_at || Date.now()-new Date(invitation.otp_sent_at).getTime()>=60000)) await issueCode(client,config,invitation);
         await recordAudit(client,{actorKind:'public',action:'mailbox.verification_requested',entityType:'invitation',entityId:invitation.id});
-        return {token:tokenValue,csrf};
+        // A verified session keeps its own, longer expiry; its cookie must not be cut short by a second tab.
+        const until=existing?.verified_at?new Date(existing.expires_at):expiry;
+        return {token:tokenValue,csrf,seconds:Math.max(1,Math.floor((until.getTime()-Date.now())/1000))};
       });
     },
     async submit(publicSession:Record<string,any>,input:unknown) {
@@ -121,7 +123,8 @@ export function createDistributorServices(database:Database,config:AppConfig) {
         const distributor=await lockDistributor(client,publicSession.distributor_id);
         const invitation=(await client.query('SELECT * FROM invitations WHERE id=$1 FOR UPDATE',[publicSession.invitation_id])).rows[0];
         const session=(await client.query('SELECT * FROM public_sessions WHERE id=$1 AND expires_at>now()',[publicSession.id])).rows[0];
-        if(!session?.verified_at || invitation?.state!=='active' || new Date(invitation.expires_at)<=new Date() || distributor.status!=='active') throw invalidLink();
+        if(!session) throw sessionEnded();
+        if(!session.verified_at || invitation?.state!=='active' || new Date(invitation.expires_at)<=new Date() || distributor.status!=='active') throw invalidLink();
         const form=formForVersion(invitation.form_version);
         if(!form)throw new AppError(409,'FORM_VERSION_UNAVAILABLE','Please ask Logistics for a new invitation.');
         const answers=form.schema.parse(input);

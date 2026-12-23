@@ -12,14 +12,15 @@ import type { AppConfig } from './config.ts';
 import { createDatabase,type Database } from './database.ts';
 import { createApplicationLogger } from './logging.ts';
 import { AppError } from './security.ts';
+import { findUnstorableText,UnstorableTextError } from './text.ts';
 import { IntegrationError } from './integrations.ts';
 import { registerRoutes } from './routes.ts';
 import { createWorker } from './jobs.ts';
 
 export async function buildApp(config:AppConfig,options:{database?:Database;worker?:boolean;quiet?:boolean;staticRoot?:string}={}) {
-  const database=options.database??createDatabase(config.databaseUrl);
   const logger=createApplicationLogger();
   if(options.quiet)logger.level='silent';
+  const database=options.database??createDatabase(config.databaseUrl,error=>logger.error({err:error,event:'database.connection_lost'},'A database connection was lost'));
   const app=Fastify({loggerInstance:logger as FastifyBaseLogger,bodyLimit:128*1024,genReqId:()=>randomUUID(),trustProxy:config.trustProxy??false,requestTimeout:30000});
   await app.register(cookie);
   await app.register(helmet,{contentSecurityPolicy:{directives:{defaultSrc:["'self'"],scriptSrc:["'self'"],styleSrc:["'self'","'unsafe-inline'"],imgSrc:["'self'","data:"],fontSrc:["'self'"],connectSrc:["'self'"],frameAncestors:["'none'"],formAction:["'self'"],upgradeInsecureRequests:config.production?[]:null}},hsts:config.production?{maxAge:31536000}:false});
@@ -29,10 +30,16 @@ export async function buildApp(config:AppConfig,options:{database?:Database;work
     reply.header('Permissions-Policy','camera=(), microphone=(), geolocation=(), payment=()');
     if(request.url.startsWith(`${config.basePath}/api/`))reply.header('Cache-Control','no-store');
   });
+  // PostgreSQL cannot store NUL characters or unpaired surrogates; reject them before any handler runs.
+  app.addHook('preValidation',async request=>{
+    const field=findUnstorableText(request.body)??findUnstorableText(request.query);
+    if(field!==undefined)throw new UnstorableTextError(field);
+  });
   app.setErrorHandler((error,request,reply)=>{
     if(error instanceof ZodError) {
       void reply.status(400).send({code:'VALIDATION_ERROR',message:'Please check the highlighted fields.',fields:Object.fromEntries(error.issues.map(issue=>[issue.path.join('.'),issue.message]))});return;
     }
+    if(error instanceof UnstorableTextError){void reply.status(400).send({code:'VALIDATION_ERROR',message:error.message,fields:{[error.field]:error.message}});return;}
     if(error instanceof AppError){void reply.status(error.statusCode).send({code:error.code,message:error.message});return;}
     if(error instanceof IntegrationError){request.log.error({err:error,event:'integration.failed'},'An integration request needs attention');void reply.status(503).send({code:error.code,message:'The service could not complete this action. Please contact support.'});return;}
     const detail=error as {code?:string;statusCode?:number};

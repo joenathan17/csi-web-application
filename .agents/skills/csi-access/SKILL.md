@@ -2,7 +2,7 @@
 name: csi-access
 description: Change CSI staff authentication, usernames, password policy, sessions, CSRF, role permissions, or account provisioning. Covers access APIs and shared validation, not invitation mailbox verification.
 metadata:
-  app-version: "0.4.16"
+  app-version: "0.4.17"
 ---
 
 # CSI staff access

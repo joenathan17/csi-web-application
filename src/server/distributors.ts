@@ -41,6 +41,8 @@ export async function issueCode(client:PoolClient,config:AppConfig,invitation:Re
   await client.query(`UPDATE invitations SET otp_hash=$2,otp_expires_at=now()+interval '10 minutes',otp_attempts=0,otp_sent_at=now(),otp_requests=otp_requests+1 WHERE id=$1`,[invitation.id,otpDigest(invitation.id,code,config.encryptionKey)]);
   await queueEmail(client,config,invitation.id,invitation.distributor_id,{to:invitation.email,subject:'Your CSI verification code',purpose:'verification',text:`Your CSI verification code is ${code}.\n\nIt expires in 10 minutes and allows five attempts. A replacement code invalidates this code. This verifies access to your mailbox.`});
 }
+const MAX_PENDING_SESSIONS=5;
+
 export function createDistributorServices(database:Database,config:AppConfig) {
   return {
     async save(input:unknown,user:StaffUser,id?:string) {
@@ -97,7 +99,9 @@ export function createDistributorServices(database:Database,config:AppConfig) {
         if(!formForVersion(invitation.form_version)) throw new AppError(409,'FORM_VERSION_UNAVAILABLE','Please ask Logistics to replace this invitation for the current form.');
         const tokenValue=secret(),csrf=secret();
         const expiry=new Date(Math.min(Date.now()+30*60000,new Date(invitation.expires_at).getTime()));
-        await client.query(`DELETE FROM public_sessions WHERE invitation_id=$1 AND (verified_at IS NULL OR expires_at<=now())`,[invitation.id]);
+        // Other tabs or devices may still be waiting for their code; only bound how many can wait.
+        await client.query(`DELETE FROM public_sessions WHERE invitation_id=$1 AND (expires_at<=now() OR id IN (
+          SELECT id FROM public_sessions WHERE invitation_id=$1 AND verified_at IS NULL ORDER BY created_at DESC OFFSET $2))`,[invitation.id,MAX_PENDING_SESSIONS-1]);
         await client.query(`INSERT INTO public_sessions(id,invitation_id,secret_hash,csrf_token,expires_at) VALUES($1,$2,$3,$4,$5)`,[randomUUID(),invitation.id,digest(tokenValue),csrf,expiry]);
         if(!invitation.otp_sent_at || Date.now()-new Date(invitation.otp_sent_at).getTime()>=60000) await issueCode(client,config,invitation);
         await recordAudit(client,{actorKind:'public',action:'mailbox.verification_requested',entityType:'invitation',entityId:invitation.id});

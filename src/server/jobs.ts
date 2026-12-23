@@ -18,8 +18,9 @@ export function createWorker(database:Database,config:AppConfig,logger:Logger) {
     try {
       if(Date.now()-lastRecovery>60000) {
         // Repeat recovery: a job interrupted just before restart may not yet be stale at startup.
-        const recovered=await database.query(`UPDATE outbox_jobs SET status=CASE WHEN (kind='pdf' AND $1 IN ('local','filesystem')) OR (kind='email' AND $2='local') THEN 'queued' ELSE 'uncertain' END,error_code='WORKER_INTERRUPTED' WHERE status='processing' AND started_at<now()-interval '5 minutes'`,[config.storageDriver,config.emailDriver]);
-        if(recovered.rowCount)await database.query(`UPDATE generated_documents p SET status=j.status,error_code='WORKER_INTERRUPTED',updated_at=now() FROM outbox_jobs j WHERE j.source_id=p.submission_id AND j.kind='pdf' AND j.status IN ('queued','uncertain') AND p.status='processing'`);
+        await database.query(`UPDATE outbox_jobs SET status=CASE WHEN (kind='pdf' AND $1 IN ('local','filesystem')) OR (kind='email' AND $2='local') THEN 'queued' ELSE 'uncertain' END,error_code='WORKER_INTERRUPTED' WHERE status='processing' AND started_at<now()-interval '5 minutes'`,[config.storageDriver,config.emailDriver]);
+        // Every pass, not only after a recovery: an earlier document status write may have failed.
+        await database.query(`UPDATE generated_documents p SET status=j.status,error_code=j.error_code,updated_at=now() FROM outbox_jobs j WHERE j.source_id=p.submission_id AND j.kind='pdf' AND j.status IN ('queued','uncertain','failed') AND p.status IN ('queued','processing') AND p.status<>j.status`);
         await Promise.all([
           database.query('DELETE FROM staff_sessions WHERE expires_at<now()'),
           database.query('DELETE FROM public_sessions WHERE expires_at<now()'),
@@ -52,9 +53,9 @@ export function createWorker(database:Database,config:AppConfig,logger:Logger) {
         const code=error instanceof IntegrationError?error.code:'PROCESSING_FAILED';
         const uncertain=error instanceof IntegrationError && error.uncertain;
         const remote=job.kind==='email'?config.emailDriver!=='local':config.storageDriver==='iod';
-        const retry=!uncertain && (!remote || code==='IOD_UNREACHABLE') && job.attempts+1<5;
+        const retry=!uncertain && (!remote || code==='IOD_UNREACHABLE') && job.attempts<5;
         const state=uncertain?'uncertain':retry?'queued':'failed';
-        await database.query(`UPDATE outbox_jobs SET status=$2,error_code=$3,next_attempt_at=now()+($4*interval '1 second') WHERE id=$1`,[job.id,state,code,Math.min(3600,15*2**job.attempts)]);
+        await database.query(`UPDATE outbox_jobs SET status=$2,error_code=$3,next_attempt_at=now()+($4*interval '1 second') WHERE id=$1`,[job.id,state,code,Math.min(3600,15*2**(job.attempts-1))]);
         if(job.kind==='pdf') await database.query(`UPDATE generated_documents SET status=$2,error_code=$3,updated_at=now() WHERE submission_id=$1`,[job.source_id,uncertain?'uncertain':retry?'queued':'failed',code]);
         logger.error({event:'job.failed',jobId:job.id,failureCode:code},'Background work needs attention');
       }

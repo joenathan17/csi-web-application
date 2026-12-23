@@ -29,8 +29,14 @@ if check.stdout.strip():raise SystemExit('A CSI database role already exists; in
 try:pwd.getpwnam('csi')
 except KeyError:subprocess.run(['useradd','--system','--home-dir',str(root),'--shell','/usr/sbin/nologin','csi'],check=True)
 gid=grp.getgrnam('csi').gr_gid;uid=pwd.getpwnam('csi').pw_uid
-for directory in [root/'data',root/'data/files',root/'data/mail',root/'build-cache',root/'build-cache/npm']:
+# Releases are built and tested as a separate account that the running service is not.
+try:pwd.getpwnam('csi-deploy')
+except KeyError:subprocess.run(['useradd','--system','--user-group','--no-create-home','--home-dir',str(root/'build-cache'),'--shell','/usr/sbin/nologin','csi-deploy'],check=True)
+deploy=pwd.getpwnam('csi-deploy')
+for directory in [root/'data',root/'data/files',root/'data/mail']:
     directory.mkdir(parents=True,exist_ok=True);os.chown(directory,uid,gid);directory.chmod(0o750)
+for directory in [root/'build-cache',root/'build-cache/npm']:
+    directory.mkdir(parents=True,exist_ok=True);os.chown(directory,deploy.pw_uid,deploy.pw_gid);directory.chmod(0o750)
 for directory in [config,root/'backups']:
     directory.mkdir(parents=True,exist_ok=True);directory.chmod(0o750);os.chown(directory,0,gid)
 owner_password=secrets.token_urlsafe(36);verify_password=secrets.token_urlsafe(36);runtime_password=secrets.token_urlsafe(36)

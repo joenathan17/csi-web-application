@@ -2,7 +2,7 @@
 name: csi-integrations
 description: Change CSI email delivery, local/filesystem/IOD storage adapters, durable outbox processing, retries, or remote reconciliation. Form definitions and PDF layout belong to csi-forms.
 metadata:
-  app-version: "0.4.13"
+  app-version: "0.4.14"
 ---
 
 # CSI email and storage integrations

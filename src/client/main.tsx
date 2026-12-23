@@ -140,6 +140,8 @@ function PublicForm(){
   const [state,setState]=useState<Row|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false),[answers,setAnswers]=useState<Row>({}),[fields,setFields]=useState<Record<string,string>>({}),[sent,setSent]=useState(false),[showRequired,setShowRequired]=useState(false);
   const reload=async()=>{const data=await api('/public/session');setCsrf(data.csrf,true);setState(data);if(data.answers)setAnswers(data.answers);};
   useEffect(()=>{const hashToken=location.hash.startsWith('#')?location.hash.slice(1):'';const pathToken=location.pathname.startsWith(`${BASE}/invite/`)?location.pathname.slice(`${BASE}/invite/`.length):'';const token=hashToken||pathToken;const open=async()=>{if(token){await api('/public/open','POST',{token});history.replaceState({},'',`${BASE}/invite`);}await reload();};void open().catch(error=>setError(error.message));},[]);
+  // A new link pasted into this tab only changes the fragment, which does not reload the page.
+  useEffect(()=>{const openNewLink=()=>{if(location.hash.length>1)location.reload();};addEventListener('hashchange',openNewLink);return()=>removeEventListener('hashchange',openNewLink);},[]);
   async function submit(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
     setShowRequired(true);

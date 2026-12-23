@@ -16,6 +16,7 @@ import { createHash } from 'node:crypto';
 import { numberingStatus,initializeNumbering,MAX_DISTRIBUTOR_NUMBER } from './numbering.ts';
 import { usernameSchema } from './usernames.ts';
 import { PASSWORD_MIN_LENGTH,PASSWORD_MAX_LENGTH } from '../shared/access.ts';
+import { createLoginThrottle } from './login-throttle.ts';
 
 const idSchema=z.string().uuid();
 const idOf=(params:unknown)=>idSchema.parse((params as {id?:unknown}).id);
@@ -31,31 +32,16 @@ export async function registerRoutes(app:FastifyInstance,database:Database,confi
   const p=`${config.basePath}/api`;
   const access=createAccess(database,config),services=createDistributorServices(database,config),integrations=createIntegrations(config);
   const dummyHash=await hashPassword(secret());
-  const LOGIN_WINDOW_MS=5*60*1000,MAX_USERNAME_FAILURES=10,MAX_TRACKED_USERNAMES=2000;
-  const loginFailures=new Map<string,{count:number;expiresAt:number}>();
-  function checkUsernameThrottle(username:string):void{
-    const now=Date.now(),entry=loginFailures.get(username);
-    if(entry&&entry.expiresAt<=now)loginFailures.delete(username);
-    else if(entry&&entry.count>=MAX_USERNAME_FAILURES)throw new AppError(429,'RATE_LIMITED','Too many sign-in attempts. Please wait before trying again.');
-  }
-  function recordUsernameFailure(username:string):void{
-    const now=Date.now(),existing=loginFailures.get(username);
-    if(existing&&existing.expiresAt>now){existing.count++;return;}
-    if(loginFailures.size>=MAX_TRACKED_USERNAMES){
-      for(const [key,value] of loginFailures)if(value.expiresAt<=now)loginFailures.delete(key);
-      if(loginFailures.size>=MAX_TRACKED_USERNAMES){const oldest=loginFailures.keys().next().value;if(oldest)loginFailures.delete(oldest);}
-    }
-    loginFailures.set(username,{count:1,expiresAt:now+LOGIN_WINDOW_MS});
-  }
+  const loginThrottle=createLoginThrottle();
   app.get(`${p}/health`,async()=>{await database.query('SELECT 1');return{status:'ok'};});
   app.post(`${p}/auth/login`,{config:{rateLimit:{max:8,timeWindow:'1 minute'}}},async(request,reply)=>{
     checkOrigin(request,config);
     const body=z.object({username:usernameSchema,password:z.string().min(1).max(128)}).strict().parse(request.body);
-    checkUsernameThrottle(body.username);
+    if(loginThrottle.blocked(body.username,request.ip))throw new AppError(429,'RATE_LIMITED','Too many sign-in attempts. Please wait before trying again.');
     const row=(await database.query('SELECT * FROM staff_users WHERE username=$1',[body.username])).rows[0];
     const valid=await verifyPassword(body.password,row?.password_hash??dummyHash);
-    if(!valid || !row?.active) {recordUsernameFailure(body.username);request.log.warn({event:'staff.sign_in_rejected'},'Staff sign-in rejected');throw new AppError(401,'INVALID_CREDENTIALS','The username or password is incorrect.');}
-    loginFailures.delete(body.username);
+    if(!valid || !row?.active) {loginThrottle.failed(body.username,request.ip);request.log.warn({event:'staff.sign_in_rejected'},'Staff sign-in rejected');throw new AppError(401,'INVALID_CREDENTIALS','The username or password is incorrect.');}
+    loginThrottle.succeeded(body.username,request.ip);
     const token=secret(),csrf=secret();
     await transaction(database,async client=>{
       await client.query(`INSERT INTO staff_sessions(id,user_id,secret_hash,csrf_token,expires_at) VALUES($1,$2,$3,$4,now()+interval '8 hours')`,[randomUUID(),row.id,digest(token),csrf]);

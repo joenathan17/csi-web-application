@@ -1,3 +1,4 @@
+import {createLoginThrottle,LOGIN_WINDOW_MS,MAX_ADDRESS_FAILURES,MAX_USERNAME_FAILURES} from '../src/server/login-throttle.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomBytes,randomUUID} from 'node:crypto';
@@ -61,4 +62,19 @@ test('IOD adapter follows documented request DTOs and treats ambiguous writes as
     globalThis.fetch=async()=>new Response(null,{status:404});
     await adapter.deletePdf({storage_driver:'iod',file_path:null,file_id:id});
   }finally{globalThis.fetch=original;}
+});
+
+test('failed sign-ins lock one address, not the account, and distributed guessing stays bounded',()=>{
+  let time=0;const throttle=createLoginThrottle(()=>time);
+  throttle.succeeded('admin','office');
+  for(let attempt=0;attempt<MAX_ADDRESS_FAILURES;attempt++){assert.equal(throttle.blocked('admin','attacker'),false);throttle.failed('admin','attacker');}
+  assert.equal(throttle.blocked('admin','attacker'),true);
+  assert.equal(throttle.blocked('admin','elsewhere'),false);
+  for(let attempt=MAX_ADDRESS_FAILURES;attempt<MAX_USERNAME_FAILURES;attempt++)throttle.failed('admin',`bot-${attempt}`);
+  assert.equal(throttle.blocked('admin','new-bot'),true);
+  assert.equal(throttle.blocked('admin','office'),false);
+  assert.equal(throttle.blocked('other','new-bot'),false);
+  time+=LOGIN_WINDOW_MS;
+  assert.equal(throttle.blocked('admin','attacker'),false);
+  assert.equal(throttle.blocked('admin','new-bot'),false);
 });

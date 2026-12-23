@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID,randomBytes} from 'node:crypto';
-import {readFile,mkdir,rm,writeFile} from 'node:fs/promises';
+import {readdir,readFile,mkdir,rm,writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import pg from 'pg';
 import {buildApp} from '../src/server/app.ts';
@@ -21,7 +21,9 @@ test('CSI application enforces access, immutable history, recoverable processing
   let instance;
   try{
     await adminPool.query(`CREATE SCHEMA "${schema}"`);
-    for(const file of ['001_audit_events.sql','002_application.sql','003_distributor_numbering.sql','004_staff_usernames.sql','005_shipment_instruction.sql','006_shipment_routing.sql','007_upgrade_open_invitations.sql','008_tt_advance.sql','009_automatic_ocean_freight.sql','010_distributor_team_contacts.sql','012_performance_indexes.sql'])await pool.query(await readFile(new URL(`../migrations/${file}`,import.meta.url),'utf8'));
+    // 011 is applied later, inside a subtest, to exercise its upgrade of an invitation that is already open.
+    const migrations=(await readdir(new URL('../migrations/',import.meta.url))).filter(file=>file.endsWith('.sql')&&file!=='011_tt_payment_detail.sql').sort();
+    for(const file of migrations)await pool.query(await readFile(new URL(`../migrations/${file}`,import.meta.url),'utf8'));
     await mkdir(directory,{recursive:true});
     const config={...loadConfig(),encryptionKey:randomBytes(32),storageDriver:'local',emailDriver:'local',storageDirectory:path.join(directory,'files'),emailDirectory:path.join(directory,'mail')};
     instance=await buildApp(config,{database:pool,worker:false,quiet:true});
@@ -119,10 +121,12 @@ test('CSI application enforces access, immutable history, recoverable processing
         const response=await app.inject({method:'POST',url:`${prefix}/auth/login`,remoteAddress:'192.0.2.250',payload:{username:'address_limit_staff',password:'wrong'}});
         assert.equal(response.statusCode,attempt<8?401:429);
       }
-      for(let attempt=0;attempt<11;attempt++){
+      for(let attempt=0;attempt<51;attempt++){
         const response=await app.inject({method:'POST',url:`${prefix}/auth/login`,remoteAddress:`198.51.100.${10+attempt}`,payload:{username:'distributed.target',password:'wrong'}});
-        assert.equal(response.statusCode,attempt<10?401:429);
+        assert.equal(response.statusCode,attempt<50?401:429);
       }
+      for(let attempt=0;attempt<11;attempt++)await app.inject({method:'POST',url:`${prefix}/auth/login`,remoteAddress:`203.0.113.${10+attempt}`,payload:{username:'viewer',password:'wrong'}});
+      assert.equal((await request('/auth/login','POST',{username:'viewer',password},null)).statusCode,200);
     });
     await t.test('numbering requires administrator initialization and allocates unique numbers concurrently',async()=>{
       const initial=await ok('/settings/distributor-numbering');assert.equal(initial.configured,false);assert.equal(initial.minimumLastNumber,7);
@@ -168,7 +172,14 @@ test('CSI application enforces access, immutable history, recoverable processing
       const opened=await inviteAndOpen();invitation=opened.invite;
       const reopened=await request('/public/open','POST',{token:new URL(invitation.url).hash.slice(1)},null);assert.equal(reopened.statusCode,200);
       publicUser={cookie:reopened.headers['set-cookie'].split(';')[0],csrf:reopened.json().csrf};
-      assert.equal((await pool.query('SELECT count(*)::int n FROM public_sessions WHERE invitation_id=$1 AND verified_at IS NULL',[invitation.id])).rows[0].n,1);
+      const pending=async()=>(await pool.query('SELECT count(*)::int n FROM public_sessions WHERE invitation_id=$1 AND verified_at IS NULL',[invitation.id])).rows[0].n;
+      assert.equal(await pending(),2);
+      assert.equal((await ok('/public/session','GET',undefined,opened.actor)).stage,'verification');
+      for(let attempt=0;attempt<5;attempt++)assert.equal((await app.inject({method:'POST',url:`${prefix}/public/open`,remoteAddress:'203.0.113.200',payload:{token:new URL(invitation.url).hash.slice(1)}})).statusCode,200);
+      assert.equal(await pending(),5);
+      assert.equal((await request('/public/session','GET',undefined,opened.actor)).statusCode,410,'the oldest pending session is dropped at the cap');
+      const latestOpen=await request('/public/open','POST',{token:new URL(invitation.url).hash.slice(1)},null);
+      publicUser={cookie:latestOpen.headers['set-cookie'].split(';')[0],csrf:latestOpen.json().csrf};
       assert.equal((await request('/public/submit','POST',{},publicUser)).statusCode,403);
       const wrong=opened.code==='000000'?'000001':'000000';
       for(let i=0;i<5;i++)assert.equal((await request('/public/code/verify','POST',{code:wrong},publicUser)).statusCode,400);
@@ -218,6 +229,26 @@ test('CSI application enforces access, immutable history, recoverable processing
       assert.equal((await pool.query('SELECT status FROM outbox_jobs WHERE id=$1',[id])).rows[0].status,'uncertain');
       assert.equal((await pool.query('SELECT status FROM generated_documents WHERE submission_id=$1',[submissionId])).rows[0].status,'uncertain');
       assert.equal(await remote.runOnce(),false);
+      await pool.query(`UPDATE outbox_jobs SET status='cancelled' WHERE id=$1`,[id]);
+      await pool.query(`UPDATE generated_documents SET status='stored',error_code=NULL WHERE submission_id=$1`,[submissionId]);
+    });
+    await t.test('failing jobs get five attempts with doubling delays, and stale document statuses are repaired',async()=>{
+      const id=randomUUID();
+      await pool.query(`INSERT INTO outbox_jobs(id,kind,source_id,distributor_id,deduplication_key) VALUES($1,'pdf',$2,$3,$4)`,[id,submissionId,distributor,`attempts:${id}`]);
+      const logger=createApplicationLogger();logger.level='silent';
+      const broken={...config,storageDirectory:path.join(directory,'not-a-directory')};
+      const worker=createWorker(pool,broken,logger);
+      for(let attempt=1;attempt<=5;attempt++){
+        await pool.query('UPDATE outbox_jobs SET next_attempt_at=now() WHERE id=$1',[id]);
+        assert.equal(await worker.runOnce(),true);
+        const job=(await pool.query('SELECT status,attempts,extract(epoch FROM next_attempt_at-now())::float delay FROM outbox_jobs WHERE id=$1',[id])).rows[0];
+        assert.equal(job.attempts,attempt);assert.equal(job.status,attempt<5?'queued':'failed');
+        if(attempt<5)assert.ok(Math.abs(job.delay-15*2**(attempt-1))<5,`attempt ${attempt} waits ${job.delay}s`);
+      }
+      // The document status write was lost; a later pass with nothing to recover must still repair it.
+      await pool.query(`UPDATE generated_documents SET status='processing' WHERE submission_id=$1`,[submissionId]);
+      assert.equal(await createWorker(pool,broken,logger).runOnce(),false);
+      assert.equal((await pool.query('SELECT status FROM generated_documents WHERE submission_id=$1',[submissionId])).rows[0].status,'failed');
       await pool.query(`UPDATE outbox_jobs SET status='cancelled' WHERE id=$1`,[id]);
       await pool.query(`UPDATE generated_documents SET status='stored',error_code=NULL WHERE submission_id=$1`,[submissionId]);
     });

@@ -2,6 +2,12 @@
 
 Application versions follow semantic versioning. The SRS has a separate document version.
 
+## [0.4.14] - 2026-12-23
+
+### Changed
+
+- Restore five job attempts and PDF status repair, limit failed sign-ins per address, keep other verification tabs, reload on a new invitation link, and run the installer without root or the service account
+
 ## [0.4.13] - 2026-12-23
 
 ### Changed

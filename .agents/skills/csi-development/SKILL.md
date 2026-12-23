@@ -2,7 +2,7 @@
 name: csi-development
 description: Implement CSI backend business workflows, distributor numbering, invitations, submission transactions, reports, deletion approvals, and database migrations. Use specialized project skills for UI, staff access, form/PDF definitions, or provider adapters.
 metadata:
-  app-version: "0.4.15"
+  app-version: "0.4.16"
 ---
 
 # CSI backend workflows

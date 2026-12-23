@@ -94,8 +94,13 @@ export function createIntegrations(config:AppConfig) {
     },
     async deletePdf(file:{storage_driver:string;file_path:string|null;file_id:string}):Promise<void> {
       if((file.storage_driver==='local'||file.storage_driver==='filesystem') && file.file_path) { await rm(scopedPath(config.storageDirectory,file.file_path),{force:true}); return; }
-      try{await request(config,`/api/v1/files/${encodeURIComponent(file.file_id)}?permanent=true`,{method:'DELETE'});}
-      catch(error){if(!(error instanceof IntegrationError) || error.code!=='IOD_HTTP_404')throw error;}
+      let response:Response;
+      try{response=await request(config,`/api/v1/files/${encodeURIComponent(file.file_id)}?permanent=true`,{method:'DELETE'});}
+      catch(error){if(error instanceof IntegrationError && error.code==='IOD_HTTP_404')return;throw error;}
+      // The bridge reports the outcome in `success`; repeating an unconfirmed delete is safe because 404 counts as deleted.
+      let result:unknown;
+      try{result=await response.json();}catch{throw new IntegrationError('IOD_DELETE_UNCONFIRMED',true);}
+      if((result as {success?:unknown}|null)?.success!==true)throw new IntegrationError('IOD_DELETE_UNCONFIRMED',true);
     },
   };
 }

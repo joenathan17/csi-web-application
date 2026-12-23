@@ -125,6 +125,11 @@ test('CSI application enforces access, immutable history, recoverable processing
         const response=await app.inject({method:'POST',url:`${prefix}/auth/login`,remoteAddress:`198.51.100.${10+attempt}`,payload:{username:'distributed.target',password:'wrong'}});
         assert.equal(response.statusCode,attempt<50?401:429);
       }
+      const guess=address=>app.inject({method:'POST',url:`${prefix}/auth/login`,remoteAddress:address,payload:{username:'simultaneous.target',password:'wrong'}});
+      for(let attempt=0;attempt<45;attempt++)assert.equal((await guess(`198.18.0.${attempt+1}`)).statusCode,401);
+      const burst=await Promise.all(Array.from({length:15},(_,attempt)=>guess(`198.18.1.${attempt+1}`)));
+      assert.equal(burst.filter(response=>response.statusCode===401).length,5,'Simultaneous guesses must not exceed the limit');
+      assert.equal(burst.filter(response=>response.statusCode===429).length,10);
       for(let attempt=0;attempt<11;attempt++)await app.inject({method:'POST',url:`${prefix}/auth/login`,remoteAddress:`203.0.113.${10+attempt}`,payload:{username:'viewer',password:'wrong'}});
       assert.equal((await request('/auth/login','POST',{username:'viewer',password},null)).statusCode,200);
     });

@@ -12,6 +12,8 @@ type Counter={count:number;expiresAt:number};
  * signed in as that username is exempt from the second limit. In memory: a restart clears both.
  * Username counters live in keyed hash buckets: their number is bounded, so none is ever evicted
  * to make room, and inventing usernames cannot reset the count for a real one.
+ * An attempt is counted before its password is checked, so simultaneous guesses cannot all pass
+ * the limit first; the caller cancels the count when the attempt was not a wrong guess.
  */
 export function createLoginThrottle(now:()=>number=Date.now){
   const pairs=new Map<string,Counter>(),usernames=new Map<string,Counter>(),known=new Map<string,number>();
@@ -28,9 +30,11 @@ export function createLoginThrottle(now:()=>number=Date.now){
     if(entry&&entry.expiresAt<=now()){map.delete(key);return 0;}
     return entry?.count??0;
   }
-  function add(map:Map<string,Counter>,key:string):void{
-    if(count(map,key))map.get(key)!.count++;
-    else map.set(key,{count:1,expiresAt:now()+LOGIN_WINDOW_MS});
+  function add(map:Map<string,Counter>,key:string):Counter{
+    let entry=count(map,key)?map.get(key):undefined;
+    if(entry)entry.count++;
+    else{entry={count:1,expiresAt:now()+LOGIN_WINDOW_MS};map.set(key,entry);}
+    return entry;
   }
   return{
     blocked(username:string,address:string):boolean{
@@ -38,10 +42,12 @@ export function createLoginThrottle(now:()=>number=Date.now){
       if(count(pairs,pair)>=MAX_ADDRESS_FAILURES)return true;
       return (known.get(pair)??0)<=now()&&count(usernames,bucketOf(username))>=MAX_USERNAME_FAILURES;
     },
-    failed(username:string,address:string):void{
+    /** Counts an attempt as failed and returns a function that takes it back. */
+    attempt(username:string,address:string):()=>void{
       const pair=pairOf(username,address);
       if(!pairs.has(pair))makeRoom(pairs,entry=>entry.expiresAt);
-      add(pairs,pair);add(usernames,bucketOf(username));
+      const counted=[add(pairs,pair),add(usernames,bucketOf(username))];
+      return()=>{for(const entry of counted.splice(0))entry.count--;};
     },
     succeeded(username:string,address:string):void{
       const pair=pairOf(username,address);

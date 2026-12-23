@@ -2,6 +2,12 @@
 
 Application versions follow semantic versioning. The SRS has a separate document version.
 
+## [0.4.16] - 2026-12-23
+
+### Changed
+
+- Confirm remote PDF deletion, count simultaneous sign-in guesses, and update the unzip and minimatch libraries
+
 ## [0.4.15] - 2026-12-23
 
 ### Changed

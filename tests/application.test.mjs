@@ -61,23 +61,32 @@ test('IOD adapter follows documented request DTOs and treats ambiguous writes as
     await assert.rejects(adapter.storePdf(randomUUID(),'safe',Buffer.from('%PDF-test')),error=>error.code==='IOD_OUTCOME_UNKNOWN'&&error.uncertain);
     globalThis.fetch=async()=>new Response(null,{status:404});
     await adapter.deletePdf({storage_driver:'iod',file_path:null,file_id:id});
+    globalThis.fetch=async()=>Response.json({success:true,data:'deleted'});
+    await adapter.deletePdf({storage_driver:'iod',file_path:null,file_id:id});
+    for(const answer of [()=>Response.json({success:false,error:'busy'}),()=>Response.json(null),()=>new Response('<html>proxy page</html>')]){
+      globalThis.fetch=async()=>answer();
+      await assert.rejects(adapter.deletePdf({storage_driver:'iod',file_path:null,file_id:id}),error=>error.code==='IOD_DELETE_UNCONFIRMED'&&error.uncertain);
+    }
   }finally{globalThis.fetch=original;}
 });
 
 test('failed sign-ins lock one address, not the account, and distributed guessing stays bounded',()=>{
   let time=0;const throttle=createLoginThrottle(()=>time);
   throttle.succeeded('admin','office');
-  for(let attempt=0;attempt<MAX_ADDRESS_FAILURES;attempt++){assert.equal(throttle.blocked('admin','attacker'),false);throttle.failed('admin','attacker');}
+  for(let attempt=0;attempt<MAX_ADDRESS_FAILURES;attempt++){assert.equal(throttle.blocked('admin','attacker'),false);throttle.attempt('admin','attacker');}
   assert.equal(throttle.blocked('admin','attacker'),true);
   assert.equal(throttle.blocked('admin','elsewhere'),false);
-  for(let attempt=MAX_ADDRESS_FAILURES;attempt<MAX_USERNAME_FAILURES;attempt++)throttle.failed('admin',`bot-${attempt}`);
+  for(let attempt=MAX_ADDRESS_FAILURES;attempt<MAX_USERNAME_FAILURES;attempt++)throttle.attempt('admin',`bot-${attempt}`);
   assert.equal(throttle.blocked('admin','new-bot'),true);
   assert.equal(throttle.blocked('admin','office'),false);
   assert.equal(throttle.blocked('other','new-bot'),false);
   // Flooding the counters with invented usernames must not reset a real one.
-  for(let attempt=0;attempt<20000;attempt++)throttle.failed(`junk-${attempt}`,`flood-${attempt}`);
+  for(let attempt=0;attempt<20000;attempt++)throttle.attempt(`junk-${attempt}`,`flood-${attempt}`);
   assert.equal(throttle.blocked('admin','new-bot'),true);
   time+=LOGIN_WINDOW_MS;
   assert.equal(throttle.blocked('admin','attacker'),false);
   assert.equal(throttle.blocked('admin','new-bot'),false);
+  // Cancelled attempts, such as successful sign-ins, never add up to a block.
+  for(let attempt=0;attempt<MAX_USERNAME_FAILURES*2;attempt++){const cancel=throttle.attempt('admin','busy-office');cancel();cancel();}
+  assert.equal(throttle.blocked('admin','busy-office'),false);assert.equal(throttle.blocked('admin','new-bot'),false);
 });

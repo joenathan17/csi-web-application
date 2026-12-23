@@ -2,7 +2,7 @@
 name: csi-deployment
 description: Deploy or operate CSI on the authorized Ubuntu VPS, including isolated Node releases, systemd, private filesystem storage, PostgreSQL roles, Nginx routing, verification, backups, and rollback. Does not authorize changing unrelated hosted services or sending test emails.
 metadata:
-  app-version: "0.4.15"
+  app-version: "0.4.16"
 ---
 
 # CSI VPS deployment

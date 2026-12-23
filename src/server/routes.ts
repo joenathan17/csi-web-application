@@ -38,10 +38,14 @@ export async function registerRoutes(app:FastifyInstance,database:Database,confi
     checkOrigin(request,config);
     const body=z.object({username:usernameSchema,password:z.string().min(1).max(128)}).strict().parse(request.body);
     if(loginThrottle.blocked(body.username,request.ip))throw new AppError(429,'RATE_LIMITED','Too many sign-in attempts. Please wait before trying again.');
-    const row=(await database.query('SELECT * FROM staff_users WHERE username=$1',[body.username])).rows[0];
-    const valid=await verifyPassword(body.password,row?.password_hash??dummyHash);
-    if(!valid || !row?.active) {loginThrottle.failed(body.username,request.ip);request.log.warn({event:'staff.sign_in_rejected'},'Staff sign-in rejected');throw new AppError(401,'INVALID_CREDENTIALS','The username or password is incorrect.');}
-    loginThrottle.succeeded(body.username,request.ip);
+    const cancelAttempt=loginThrottle.attempt(body.username,request.ip);
+    let row,valid:boolean;
+    try{
+      row=(await database.query('SELECT * FROM staff_users WHERE username=$1',[body.username])).rows[0];
+      valid=await verifyPassword(body.password,row?.password_hash??dummyHash);
+    }catch(error){cancelAttempt();throw error;}
+    if(!valid || !row?.active) {request.log.warn({event:'staff.sign_in_rejected'},'Staff sign-in rejected');throw new AppError(401,'INVALID_CREDENTIALS','The username or password is incorrect.');}
+    cancelAttempt();loginThrottle.succeeded(body.username,request.ip);
     const token=secret(),csrf=secret();
     await transaction(database,async client=>{
       await client.query(`INSERT INTO staff_sessions(id,user_id,secret_hash,csrf_token,expires_at) VALUES($1,$2,$3,$4,now()+interval '8 hours')`,[randomUUID(),row.id,digest(token),csrf]);

@@ -38,9 +38,9 @@ export async function api<T=any>(path:string,method='GET',body?:unknown):Promise
   return result as T;
   }finally{if(command)pendingCommands.delete(key);end();}
 }
-export function useData<T=any>(path:string,revision=0){
-  const [data,setData]=useState<T|null>(null),[error,setError]=useState(''),[loading,setLoading]=useState(true);
-  useEffect(()=>{let active=true;setLoading(true);setError('');api<T>(path).then(value=>{if(active)setData(value);}).catch(error=>{if(active)setError(error.message);}).finally(()=>{if(active)setLoading(false);});return()=>{active=false;};},[path,revision]);
+export function useData<T=any>(path:string|null,revision=0){
+  const [data,setData]=useState<T|null>(null),[error,setError]=useState(''),[loading,setLoading]=useState(!!path);
+  useEffect(()=>{if(!path){setLoading(false);setError('');return;}let active=true;setLoading(true);setError('');api<T>(path).then(value=>{if(active)setData(value);}).catch(error=>{if(active)setError(error.message);}).finally(()=>{if(active)setLoading(false);});return()=>{active=false;};},[path,revision]);
   return{data,error,loading};
 }
 export const date=(value:unknown)=>value?new Intl.DateTimeFormat('en-GB',{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Jakarta'}).format(new Date(String(value))):'—';

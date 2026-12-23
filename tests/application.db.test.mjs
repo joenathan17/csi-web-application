@@ -21,7 +21,7 @@ test('CSI application enforces access, immutable history, recoverable processing
   let instance;
   try{
     await adminPool.query(`CREATE SCHEMA "${schema}"`);
-    for(const file of ['001_audit_events.sql','002_application.sql','003_distributor_numbering.sql','004_staff_usernames.sql','005_shipment_instruction.sql','006_shipment_routing.sql','007_upgrade_open_invitations.sql','008_tt_advance.sql','009_automatic_ocean_freight.sql','010_distributor_team_contacts.sql'])await pool.query(await readFile(new URL(`../migrations/${file}`,import.meta.url),'utf8'));
+    for(const file of ['001_audit_events.sql','002_application.sql','003_distributor_numbering.sql','004_staff_usernames.sql','005_shipment_instruction.sql','006_shipment_routing.sql','007_upgrade_open_invitations.sql','008_tt_advance.sql','009_automatic_ocean_freight.sql','010_distributor_team_contacts.sql','012_performance_indexes.sql'])await pool.query(await readFile(new URL(`../migrations/${file}`,import.meta.url),'utf8'));
     await mkdir(directory,{recursive:true});
     const config={...loadConfig(),encryptionKey:randomBytes(32),storageDriver:'local',emailDriver:'local',storageDirectory:path.join(directory,'files'),emailDirectory:path.join(directory,'mail')};
     instance=await buildApp(config,{database:pool,worker:false,quiet:true});
@@ -44,7 +44,8 @@ test('CSI application enforces access, immutable history, recoverable processing
       const invite=await ok(`/distributors/${distributor}/invitations`,'POST',{days:7,method:'manual'});
       // Simulate an invitation issued before the template update.
       await pool.query('UPDATE invitations SET form_version=$2 WHERE id=$1',[invite.id,formVersion]);
-      const open=await request('/public/open','POST',{token:invite.url.split('/').at(-1)},null);assert.equal(open.statusCode,200);
+      const parsedUrl=new URL(invite.url);assert.equal(parsedUrl.pathname,'/CSI/invite');
+      const open=await request('/public/open','POST',{token:parsedUrl.hash.slice(1)},null);assert.equal(open.statusCode,200);
       const actor={cookie:open.headers['set-cookie'].split(';')[0],csrf:open.json().csrf};
       const job=(await pool.query(`SELECT encrypted_payload FROM outbox_jobs WHERE source_id=$1 AND kind='email' ORDER BY created_at DESC LIMIT 1`,[invite.id])).rows[0];
       const code=decrypt(job.encrypted_payload,config.encryptionKey).text.match(/\b\d{6}\b/)[0];
@@ -55,6 +56,9 @@ test('CSI application enforces access, immutable history, recoverable processing
       assert.equal((await request('/distributors','POST',profile,users.viewer)).statusCode,403);
       assert.equal((await request('/distributors','POST',profile,users.admin,{'x-csrf-token':'wrong'})).statusCode,403);
       assert.equal((await request('/distributors','POST',profile,users.admin,{origin:'https://untrusted.example'})).statusCode,403);
+      assert.equal((await request('/auth/login','POST',{username:'admin',password},null,{'sec-fetch-site':'cross-site'})).statusCode,403);
+      assert.equal((await request('/public/open','POST',{token:'a'.repeat(43)},null,{'sec-fetch-site':'cross-site'})).statusCode,403);
+      assert.equal((await request('/auth/login','POST',{username:'admin',password},null,{referer:'https://untrusted.example/page'})).statusCode,403);
       assert.equal((await request('/dashboard','GET',undefined,null)).statusCode,401);
       const invalid=await request('/auth/login','POST',{username:'unknown',password:'wrong'},null);assert.equal(invalid.statusCode,401);
       assert.equal((await request('/development/mail','GET',undefined,users.viewer)).statusCode,403);
@@ -110,10 +114,14 @@ test('CSI application enforces access, immutable history, recoverable processing
       const row=(await pool.query('SELECT password_hash FROM staff_users WHERE id=$1',[created.id])).rows[0];
       assert.notEqual(row.password_hash,replacement);assert.ok(row.password_hash.startsWith('scrypt$'));
     });
-    await t.test('username login retains its per-address rate limit',async()=>{
+    await t.test('username login retains its per-address and distributed per-username rate limits',async()=>{
       for(let attempt=0;attempt<9;attempt++){
-        const response=await app.inject({method:'POST',url:`${prefix}/auth/login`,remoteAddress:'192.0.2.250',payload:{username:'no_such_staff',password:'wrong'}});
+        const response=await app.inject({method:'POST',url:`${prefix}/auth/login`,remoteAddress:'192.0.2.250',payload:{username:'address_limit_staff',password:'wrong'}});
         assert.equal(response.statusCode,attempt<8?401:429);
+      }
+      for(let attempt=0;attempt<11;attempt++){
+        const response=await app.inject({method:'POST',url:`${prefix}/auth/login`,remoteAddress:`198.51.100.${10+attempt}`,payload:{username:'distributed.target',password:'wrong'}});
+        assert.equal(response.statusCode,attempt<10?401:429);
       }
     });
     await t.test('numbering requires administrator initialization and allocates unique numbers concurrently',async()=>{
@@ -143,16 +151,24 @@ test('CSI application enforces access, immutable history, recoverable processing
       assert.equal((await request(`/distributors/${unverified.id}/invitations`,'POST',{})).statusCode,409);
       const first=await ok(`/distributors/${distributor}/invitations`,'POST',{});
       const second=await ok(`/distributors/${distributor}/invitations`,'POST',{method:'manual'});
-      assert.equal((await request('/public/open','POST',{token:first.url.split('/').at(-1)},null)).statusCode,410);
+      assert.equal(new URL(second.url).pathname,'/CSI/invite');
+      assert.equal((await request('/public/open','POST',{token:new URL(first.url).hash.slice(1)},null)).statusCode,410);
       await ok(`/distributors/${distributor}`,'PUT',{...profile,status:'inactive',reason:'Temporarily inactive'});
       await ok(`/distributors/${distributor}`,'PUT',{...profile,reason:'Restored active status'});
-      assert.equal((await request('/public/open','POST',{token:second.url.split('/').at(-1)},null)).statusCode,410);
+      assert.equal((await request('/public/open','POST',{token:new URL(second.url).hash.slice(1)},null)).statusCode,410);
       const expired=await ok(`/distributors/${distributor}/invitations`,'POST',{method:'manual'});
       await pool.query(`UPDATE invitations SET expires_at=now()-interval '1 second' WHERE id=$1`,[expired.id]);
-      assert.equal((await request('/public/open','POST',{token:expired.url.split('/').at(-1)},null)).statusCode,410);
+      assert.equal((await request('/public/open','POST',{token:new URL(expired.url).hash.slice(1)},null)).statusCode,410);
+      assert.equal((await request(`/invitations/${first.id}/revoke`,'POST',{})).statusCode,409);
+      const revocable=await ok(`/distributors/${distributor}/invitations`,'POST',{method:'manual'});
+      await ok(`/invitations/${revocable.id}/revoke`,'POST',{});
+      assert.equal((await request(`/invitations/${revocable.id}/revoke`,'POST',{})).statusCode,409);
     });
     await t.test('OTP limits commit across failures; replacement codes invalidate earlier credentials',async()=>{
-      const opened=await inviteAndOpen();publicUser=opened.actor;invitation=opened.invite;
+      const opened=await inviteAndOpen();invitation=opened.invite;
+      const reopened=await request('/public/open','POST',{token:new URL(invitation.url).hash.slice(1)},null);assert.equal(reopened.statusCode,200);
+      publicUser={cookie:reopened.headers['set-cookie'].split(';')[0],csrf:reopened.json().csrf};
+      assert.equal((await pool.query('SELECT count(*)::int n FROM public_sessions WHERE invitation_id=$1 AND verified_at IS NULL',[invitation.id])).rows[0].n,1);
       assert.equal((await request('/public/submit','POST',{},publicUser)).statusCode,403);
       const wrong=opened.code==='000000'?'000001':'000000';
       for(let i=0;i<5;i++)assert.equal((await request('/public/code/verify','POST',{code:wrong},publicUser)).statusCode,400);
@@ -250,6 +266,9 @@ test('CSI application enforces access, immutable history, recoverable processing
       const missingExport=await request('/reports/active/export?format=csv&csi=missing');assert.equal(missingExport.statusCode,200);assert.ok(!missingExport.body.includes('Second version company'));
       const presentExport=await request('/reports/active/export?format=csv&csi=present');assert.equal(presentExport.statusCode,200);assert.match(presentExport.body,/Second version company/);
       assert.equal((await request('/distributors?csi=invalid')).statusCode,400);
+      assert.equal((await ok('/distributors?q=%25')).total,0);
+      assert.equal((await ok('/distributors?q=_')).total,0);
+      assert.ok((await ok('/reports/active?country=%20singapore%20')).rows.some(row=>row.id===distributor));
       const attention=await ok('/jobs?status=attention');assert.equal(attention.jobs.length,dashboard.jobs.failed);assert.ok(attention.jobs.every(job=>['failed','uncertain'].includes(job.status)));
       assert.equal((await request('/jobs?status=invalid')).statusCode,400);
       const xlsx=await request(`/distributors/${distributor}/history/export?format=xlsx`);assert.equal(xlsx.statusCode,200);assert.equal(xlsx.rawPayload.subarray(0,2).toString(),'PK');
@@ -267,7 +286,8 @@ test('CSI application enforces access, immutable history, recoverable processing
       await ok(`/deletions/${deletion.id}/decision`,'POST',{decision:'approved'},users.approver);
       assert.equal((await request(`/distributors/${distributor}/restore`,'POST',{})).statusCode,409);
       assert.equal((await request(`/deletions/${deletion.id}/execute`,'POST',{confirmed:false})).statusCode,400);
-      await ok(`/deletions/${deletion.id}/execute`,'POST',{confirmed:true});
+      const executions=await Promise.all([request(`/deletions/${deletion.id}/execute`,'POST',{confirmed:true}),request(`/deletions/${deletion.id}/execute`,'POST',{confirmed:true})]);
+      assert.deepEqual(executions.map(response=>response.statusCode).sort(),[200,409]);
       assert.equal((await pool.query('SELECT 1 FROM distributors WHERE id=$1',[distributor])).rowCount,0);
       assert.equal((await pool.query('SELECT 1 FROM csi_submissions WHERE distributor_id=$1',[distributor])).rowCount,0);
       assert.equal((await ok('/deletions')).requests[0].status,'completed');

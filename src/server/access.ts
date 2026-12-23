@@ -7,7 +7,14 @@ import { ROLE_PERMISSIONS,type StaffUser,type Permission } from '../shared/form.
 
 export const userView=(row:Record<string,any>):StaffUser=>({id:row.id,username:row.username,email:row.email,displayName:row.display_name,role:row.role});
 export function checkOrigin(request:FastifyRequest,config:AppConfig):void {
-  if(request.headers.origin && request.headers.origin!==new URL(config.publicBaseUrl).origin) throw new AppError(403,'ORIGIN_REJECTED','This request is not allowed.');
+  const expected=new URL(config.publicBaseUrl).origin;
+  if(request.headers.origin && request.headers.origin!==expected) throw new AppError(403,'ORIGIN_REJECTED','This request is not allowed.');
+  if(request.headers['sec-fetch-site']==='cross-site') throw new AppError(403,'ORIGIN_REJECTED','This request is not allowed.');
+  if(!request.headers.origin && request.headers.referer) {
+    let refererOrigin='';
+    try{refererOrigin=new URL(String(request.headers.referer)).origin;}catch{}
+    if(refererOrigin!==expected) throw new AppError(403,'ORIGIN_REJECTED','This request is not allowed.');
+  }
 }
 export const cookieOptions=(config:AppConfig)=>({path:`${config.basePath}/`,httpOnly:true,sameSite:'lax' as const,secure:config.production});
 export function setSessionCookie(reply:FastifyReply,config:AppConfig,name:string,value:string,seconds:number):void {

@@ -3,7 +3,6 @@ import type { PoolClient } from 'pg';
 import type { Logger } from 'pino';
 import type { AppConfig } from './config.ts';
 import type { Database } from './database.ts';
-import { transaction } from './database.ts';
 import { encrypt,decrypt } from './security.ts';
 import { createIntegrations,renderPdf,IntegrationError,type EmailMessage } from './integrations.ts';
 
@@ -19,19 +18,20 @@ export function createWorker(database:Database,config:AppConfig,logger:Logger) {
     try {
       if(Date.now()-lastRecovery>60000) {
         // Repeat recovery: a job interrupted just before restart may not yet be stale at startup.
-        await database.query(`UPDATE outbox_jobs SET status=CASE WHEN (kind='pdf' AND $1 IN ('local','filesystem')) OR (kind='email' AND $2='local') THEN 'queued' ELSE 'uncertain' END,error_code='WORKER_INTERRUPTED' WHERE status='processing' AND started_at<now()-interval '5 minutes'`,[config.storageDriver,config.emailDriver]);
-        await database.query(`UPDATE generated_documents p SET status=j.status,error_code='WORKER_INTERRUPTED',updated_at=now() FROM outbox_jobs j WHERE j.source_id=p.submission_id AND j.kind='pdf' AND j.status IN ('queued','uncertain') AND p.status='processing'`);
-        await database.query('DELETE FROM staff_sessions WHERE expires_at<now()');
-        await database.query('DELETE FROM public_sessions WHERE expires_at<now()');
+        const recovered=await database.query(`UPDATE outbox_jobs SET status=CASE WHEN (kind='pdf' AND $1 IN ('local','filesystem')) OR (kind='email' AND $2='local') THEN 'queued' ELSE 'uncertain' END,error_code='WORKER_INTERRUPTED' WHERE status='processing' AND started_at<now()-interval '5 minutes'`,[config.storageDriver,config.emailDriver]);
+        if(recovered.rowCount)await database.query(`UPDATE generated_documents p SET status=j.status,error_code='WORKER_INTERRUPTED',updated_at=now() FROM outbox_jobs j WHERE j.source_id=p.submission_id AND j.kind='pdf' AND j.status IN ('queued','uncertain') AND p.status='processing'`);
+        await Promise.all([
+          database.query('DELETE FROM staff_sessions WHERE expires_at<now()'),
+          database.query('DELETE FROM public_sessions WHERE expires_at<now()'),
+        ]);
         lastRecovery=Date.now();
       }
-      const job=await transaction(database,async client=>{
-        const row=(await client.query(`SELECT j.* FROM outbox_jobs j LEFT JOIN distributors d ON d.id=j.distributor_id
-          WHERE j.status='queued' AND j.next_attempt_at<=now() AND (j.distributor_id IS NULL OR d.deleted_at IS NULL)
-          ORDER BY j.created_at FOR UPDATE OF j SKIP LOCKED LIMIT 1`)).rows[0];
-        if(row) await client.query(`UPDATE outbox_jobs SET status='processing',attempts=attempts+1,started_at=now() WHERE id=$1`,[row.id]);
-        return row;
-      });
+      const job=(await database.query(`WITH next_job AS (
+        SELECT j.id FROM outbox_jobs j LEFT JOIN distributors d ON d.id=j.distributor_id
+        WHERE j.status='queued' AND j.next_attempt_at<=now() AND (j.distributor_id IS NULL OR d.deleted_at IS NULL)
+        ORDER BY j.created_at FOR UPDATE OF j SKIP LOCKED LIMIT 1
+      ) UPDATE outbox_jobs j SET status='processing',attempts=j.attempts+1,started_at=now()
+      FROM next_job WHERE j.id=next_job.id RETURNING j.*`)).rows[0];
       if(!job) return false;
       try {
         if(job.kind==='email') {
@@ -52,7 +52,7 @@ export function createWorker(database:Database,config:AppConfig,logger:Logger) {
         const code=error instanceof IntegrationError?error.code:'PROCESSING_FAILED';
         const uncertain=error instanceof IntegrationError && error.uncertain;
         const remote=job.kind==='email'?config.emailDriver!=='local':config.storageDriver==='iod';
-        const retry=!uncertain && !remote && job.attempts+1<5;
+        const retry=!uncertain && (!remote || code==='IOD_UNREACHABLE') && job.attempts+1<5;
         const state=uncertain?'uncertain':retry?'queued':'failed';
         await database.query(`UPDATE outbox_jobs SET status=$2,error_code=$3,next_attempt_at=now()+($4*interval '1 second') WHERE id=$1`,[job.id,state,code,Math.min(3600,15*2**job.attempts)]);
         if(job.kind==='pdf') await database.query(`UPDATE generated_documents SET status=$2,error_code=$3,updated_at=now() WHERE submission_id=$1`,[job.source_id,uncertain?'uncertain':retry?'queued':'failed',code]);

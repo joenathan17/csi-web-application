@@ -81,7 +81,7 @@ export function createDistributorServices(database:Database,config:AppConfig) {
         const token=secret(),invitationId=randomUUID();
         const expiresAt=new Date(Date.now()+body.days*86400000);
         await client.query(`INSERT INTO invitations(id,distributor_id,token_hash,email,expires_at,created_by,delivery_method,form_version) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,[invitationId,id,digest(token),distributor.pic_email,expiresAt,user.id,body.method,FORM_VERSION]);
-        const url=`${config.publicBaseUrl}invite/${token}`;
+        const url=`${config.publicBaseUrl}invite#${token}`;
         if(body.method==='email') await queueEmail(client,config,invitationId,id,{to:distributor.pic_email,subject:'Please update your Customer Shipping Information',purpose:'invitation',text:`Dear ${distributor.pic_name},\n\nPlease complete your Customer Shipping Information using this one-time invitation:\n${url}\n\nThe invitation expires ${expiresAt.toISOString()} (UTC). A verification code will be sent to this mailbox when you open it.\n\nLogistics Department`},`invitation:${invitationId}`);
         await recordAudit(client,{actorKind:'staff',actorId:user.id,action:'invitation.created',entityType:'invitation',entityId:invitationId,context:{deliveryMethod:body.method}});
         return {id:invitationId,url,expiresAt,deliveryMethod:body.method};
@@ -97,6 +97,7 @@ export function createDistributorServices(database:Database,config:AppConfig) {
         if(!formForVersion(invitation.form_version)) throw new AppError(409,'FORM_VERSION_UNAVAILABLE','Please ask Logistics to replace this invitation for the current form.');
         const tokenValue=secret(),csrf=secret();
         const expiry=new Date(Math.min(Date.now()+30*60000,new Date(invitation.expires_at).getTime()));
+        await client.query(`DELETE FROM public_sessions WHERE invitation_id=$1 AND (verified_at IS NULL OR expires_at<=now())`,[invitation.id]);
         await client.query(`INSERT INTO public_sessions(id,invitation_id,secret_hash,csrf_token,expires_at) VALUES($1,$2,$3,$4,$5)`,[randomUUID(),invitation.id,digest(tokenValue),csrf,expiry]);
         if(!invitation.otp_sent_at || Date.now()-new Date(invitation.otp_sent_at).getTime()>=60000) await issueCode(client,config,invitation);
         await recordAudit(client,{actorKind:'public',action:'mailbox.verification_requested',entityType:'invitation',entityId:invitation.id});

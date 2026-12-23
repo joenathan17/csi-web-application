@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID,randomBytes} from 'node:crypto';
-import {mkdtemp,readFile,rm,stat} from 'node:fs/promises';
+import {mkdir,mkdtemp,readFile,rm,stat,writeFile} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
@@ -40,4 +40,22 @@ test('only a loopback proxy can set the client IP used by rate limits',async()=>
     assert.equal(local.json().ip,'203.0.113.10');assert.equal(local.json().protocol,'https');
     const remote=await app.inject({url:'/proxy-probe',remoteAddress:'198.51.100.10',headers:{'x-forwarded-for':'203.0.113.10'}});assert.equal(remote.json().ip,'198.51.100.10');
   }finally{await app.close();}
+});
+
+test('HTML shell responses enforce no-store while hashed assets remain immutable',async()=>{
+  const staticRoot=await mkdtemp(path.join(os.tmpdir(),'csi-static-'));
+  const database={query:async()=>({rows:[],rowCount:0})};
+  const config={production:true,basePath:'/CSI',publicBaseUrl:'https://apps.example/CSI/',trustProxy:'loopback',emailDriver:'disabled',encryptionKey:randomBytes(32)};
+  await mkdir(path.join(staticRoot,'assets'),{recursive:true});
+  await writeFile(path.join(staticRoot,'index.html'),'<!doctype html><title>CSI</title>');
+  await writeFile(path.join(staticRoot,'assets','index-hash.js'),'console.log(1);');
+  const {app}=await buildApp(config,{database,worker:false,quiet:true,staticRoot});
+  try{
+    const rootHtml=await app.inject({url:'/CSI/',headers:{accept:'text/html'}});
+    assert.equal(rootHtml.statusCode,200);assert.equal(rootHtml.headers['cache-control'],'no-store');
+    const fallbackHtml=await app.inject({url:'/CSI/invite',headers:{accept:'text/html'}});
+    assert.equal(fallbackHtml.statusCode,200);assert.equal(fallbackHtml.headers['cache-control'],'no-store');
+    const asset=await app.inject({url:'/CSI/assets/index-hash.js'});
+    assert.equal(asset.statusCode,200);assert.equal(asset.headers['cache-control'],'public, max-age=31536000, immutable');
+  }finally{await app.close();await rm(staticRoot,{recursive:true,force:true});}
 });

@@ -2,6 +2,24 @@
 
 Application versions follow semantic versioning. The SRS has a separate document version.
 
+## [0.4.13] - 2026-12-23
+
+### Changed
+
+- Auto-retry pre-connect IOD unreachable failures, raise mail timeout to 60s and file timeout to 30s, and document verified IOD storage/mail behavior
+
+## [0.4.12] - 2026-12-22
+
+### Changed
+
+- Harden scrypt concurrency, login throttling, origin/cache headers, fragment invitation URLs, verify-DB role isolation, non-transactional file deletion, and search/session guards
+
+## [0.4.11] - 2026-12-22
+
+### Changed
+
+- Fix UI/API bugs, optimize PostgreSQL queries/indexes and worker polling, add immutable asset caching and CSI Nginx gzip, and skip redundant edit numbering fetch
+
 ## [0.4.10] - 2026-12-22
 
 ### Changed

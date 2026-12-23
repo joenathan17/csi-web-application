@@ -4,7 +4,7 @@ The user authorized inspecting and deploying CSI to the existing VPS on 2026-12-
 
 ## Current deployment
 
-Release `0.4.10-20261222T140227Z` is active as an enabled `csi.service` on `127.0.0.1:3002`, published at https://apps.intlops.digital/CSI/. Administrators can advance distributor numbering repeatedly; new values cannot fall below the current counter or the highest reserved number. Linux build, 28 unit/governance checks, and 20 isolated database checks passed. No new production migration was required, and deployment did not change the production counter. Live checks covered the numbering settings, HTTPS assets/deep links, health, staff sign-in/out, cookies, CSRF, APIs/exports and mobile layout. Protected settings and the neighboring app were preserved. The previous `0.4.9-20261222T135749Z` release and fresh database, files, and settings backups are retained. Release metadata is under `/etc/apps/csi/deployments`. IOD email and filesystem PDF storage are unchanged; no live test email was sent.
+Release `0.4.12-20261222T155500Z` is active as an enabled `csi.service` on `127.0.0.1:3002`, published at https://apps.intlops.digital/CSI/. Administrators can advance distributor numbering repeatedly; new values cannot fall below the current counter or the highest reserved number. Linux build, 29 unit/governance checks, and 20 isolated non-root database checks (under dedicated `csi_verify_owner`) passed, and forward migration `012_performance_indexes.sql` is applied without changing the production counter. Live checks verified `/CSI/` gzip compression, immutable `/CSI/assets/*` caching, HTML `Cache-Control: no-store`, `Permissions-Policy`, `Sec-Fetch-Site` cross-site blocking, `csi_verify_owner` isolation from production `csi`, health, and deep links. Protected settings and the neighboring app were preserved. Prior releases (`0.4.11-20261222T151430Z`, `0.4.10-20261222T140227Z`) and fresh database, files, and settings backups are retained under `/opt/apps/csi/backups`. IOD email and filesystem PDF storage are unchanged; no live test email was sent.
 
 On a protected update, verify the `csi` service account can traverse and read the built entry point and assets after ownership changes. Confirm the neighboring API's status and service identity rather than comparing timestamped health responses byte for byte.
 
@@ -35,8 +35,8 @@ The active URL is `https://apps.intlops.digital/CSI/`. It uses an existing hostn
 | `/opt/apps/csi/data/mail` | Reserved private path; production mail previews remain forbidden |
 | `/opt/apps/csi/backups` | Protected backup destination; no nightly backup schedule is claimed yet |
 | `/etc/apps/csi/app.env` | Runtime DSN/encryption key/settings; root:csi 0640 |
-| `/etc/apps/csi/migration.env` | Separate owner DSN; root-only 0600 |
-| `/etc/apps/csi/verify.env` | Disposable-test database DSN/config; root-only 0600 |
+| `/etc/apps/csi/migration.env` | Separate production owner DSN (`csi_owner`); root-only 0600 |
+| `/etc/apps/csi/verify.env` | Disposable-test database DSN (`csi_verify_owner`, no `csi` access); root-only 0600 |
 | `/etc/apps/csi/first-login.txt` | First admin credentials; root-only 0600, never copied to Git or chat |
 
 The runtime role has CRUD/sequence access and database CONNECT/TEMPORARY, with no superuser, schema ownership, role creation, or database creation. Owner default privileges grant new migration tables to the runtime role. The separate `csi_verify` database is for generated-schema tests; it contains no production data.
@@ -52,7 +52,7 @@ Review [provisioning](../deploy/linux/provision.py), [release installation](../d
 5. Only after explicit approval, include the Nginx snippet in the existing HTTPS server, after a protected backup of that config. Validate `nginx -t` before reloading. Its proxy preserves `/CSI/`, replaces forwarded headers, and turns off URI access logging because invitation URLs carry credentials. If approval is not given, provide the reviewed snippet to the external routing owner and keep CSI private.
 6. Verify the new site and unchanged existing site. Read-only smoke checks must cover HTML/CSS/JS, deep-link fallback, health/database access, authentication/cookies/CSRF, export permissions, filesystem read/write/delete, service ownership, and active listeners. Do not send real invitation/test emails without authorization.
 
-The new code can use production filesystem storage only with `STORAGE_DRIVER=filesystem` and an explicit absolute `STORAGE_DIRECTORY`. It retains opaque secure-cookie sessions, server-side permissions, strict HTTPS URL validation, protected encryption keys, and no development mail route. `TRUST_PROXY=loopback` is correct only when Nginx is on the same host and overwrites forwarded headers; default remains false elsewhere.
+The new code can use production filesystem storage only with `STORAGE_DRIVER=filesystem` and an explicit absolute `STORAGE_DIRECTORY`. It retains opaque secure-cookie sessions, server-side permissions, strict HTTPS URL validation, protected encryption keys, and no development mail route. `TRUST_PROXY=loopback` is correct only when Nginx (or another same-host reverse proxy) overwrites `X-Forwarded-For` with `$remote_addr` rather than appending to client-supplied headers; default remains false elsewhere, and multi-hop external proxies must strip untrusted forwarded headers at the edge.
 
 ## Operator commands
 

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomBytes,randomUUID} from 'node:crypto';
-import {hashPassword,verifyPassword,encrypt,decrypt} from '../src/server/security.ts';
+import {hashPassword,verifyPassword,encrypt,decrypt,AppError,MAX_CONCURRENT_SCRYPT,MAX_QUEUED_SCRYPT} from '../src/server/security.ts';
 import {csvCell,exportRows} from '../src/server/reports.ts';
 import {createIntegrations,scopedPath,IntegrationError} from '../src/server/integrations.ts';
 import ExcelJS from 'exceljs';
@@ -20,6 +20,9 @@ test('password hashing and encrypted outbox payloads protect stored credentials'
   const key=randomBytes(32),encrypted=encrypt({code:'123456'},key);
   assert.ok(!encrypted.includes('123456'));assert.deepEqual(decrypt(encrypted,key),{code:'123456'});
   assert.throws(()=>decrypt(encrypted,randomBytes(32)));
+  const burst=await Promise.allSettled(Array.from({length:MAX_CONCURRENT_SCRYPT+MAX_QUEUED_SCRYPT+2},()=>verifyPassword('incorrect',hash)));
+  assert.equal(burst.filter(item=>item.status==='fulfilled').length,MAX_CONCURRENT_SCRYPT+MAX_QUEUED_SCRYPT);
+  assert.ok(burst.some(item=>item.status==='rejected'&&item.reason instanceof AppError&&item.reason.statusCode===503));
 });
 test('exports quote multiline data and neutralize spreadsheet formulas',async()=>{
   assert.equal(csvCell('  =2+3'),'"\'  =2+3"');assert.equal(csvCell('a,"b"\nc'),'"a,""b""\nc"');
@@ -49,6 +52,12 @@ test('IOD adapter follows documented request DTOs and treats ambiguous writes as
     await assert.rejects(adapter.storePdf(randomUUID(),'safe',Buffer.from('%PDF-test')),error=>error.code==='IOD_FILE_ID_UNCONFIRMED'&&error.uncertain);
     globalThis.fetch=async()=>{throw new Error('timeout');};
     await assert.rejects(adapter.sendEmail(randomUUID(),{to:'pic@example.com',subject:'Test',text:'Test',purpose:'verification'}),error=>error.uncertain);
+    globalThis.fetch=async()=>{throw Object.assign(new TypeError('fetch failed'),{cause:Object.assign(new Error('refused'),{code:'ECONNREFUSED'})});};
+    await assert.rejects(adapter.storePdf(randomUUID(),'safe',Buffer.from('%PDF-test')),error=>error.code==='IOD_UNREACHABLE'&&!error.uncertain);
+    globalThis.fetch=async()=>{throw Object.assign(new TypeError('fetch failed'),{cause:new AggregateError([Object.assign(new Error('v4'),{code:'ECONNREFUSED'}),Object.assign(new Error('v6'),{code:'ENETUNREACH'})])});};
+    await assert.rejects(adapter.sendEmail(randomUUID(),{to:'pic@example.com',subject:'Test',text:'Test',purpose:'verification'}),error=>error.code==='IOD_UNREACHABLE'&&!error.uncertain);
+    globalThis.fetch=async()=>{throw Object.assign(new TypeError('fetch failed'),{cause:Object.assign(new Error('reset'),{code:'ECONNRESET'})});};
+    await assert.rejects(adapter.storePdf(randomUUID(),'safe',Buffer.from('%PDF-test')),error=>error.code==='IOD_OUTCOME_UNKNOWN'&&error.uncertain);
     globalThis.fetch=async()=>new Response(null,{status:404});
     await adapter.deletePdf({storage_driver:'iod',file_path:null,file_id:id});
   }finally{globalThis.fetch=original;}

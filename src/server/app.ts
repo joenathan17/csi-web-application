@@ -4,6 +4,7 @@ import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
 import staticFiles from '@fastify/static';
 import { existsSync } from 'node:fs';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { ZodError } from 'zod';
@@ -15,7 +16,7 @@ import { IntegrationError } from './integrations.ts';
 import { registerRoutes } from './routes.ts';
 import { createWorker } from './jobs.ts';
 
-export async function buildApp(config:AppConfig,options:{database?:Database;worker?:boolean;quiet?:boolean}={}) {
+export async function buildApp(config:AppConfig,options:{database?:Database;worker?:boolean;quiet?:boolean;staticRoot?:string}={}) {
   const database=options.database??createDatabase(config.databaseUrl);
   const logger=createApplicationLogger();
   if(options.quiet)logger.level='silent';
@@ -25,6 +26,7 @@ export async function buildApp(config:AppConfig,options:{database?:Database;work
   await app.register(rateLimit,{max:240,timeWindow:'1 minute'});
   app.addHook('onRequest',async(request,reply)=>{
     reply.header('Referrer-Policy','no-referrer');
+    reply.header('Permissions-Policy','camera=(), microphone=(), geolocation=(), payment=()');
     if(request.url.startsWith(`${config.basePath}/api/`))reply.header('Cache-Control','no-store');
   });
   app.setErrorHandler((error,request,reply)=>{
@@ -41,9 +43,12 @@ export async function buildApp(config:AppConfig,options:{database?:Database;work
     void reply.status(500).send({code:'INTERNAL_ERROR',message:'Something went wrong. Please try again or contact support.',requestId:request.id});
   });
   await registerRoutes(app,database,config);
-  const staticRoot=fileURLToPath(new URL('../../dist/client/',import.meta.url));
+  const staticRoot=options.staticRoot??fileURLToPath(new URL('../../dist/client/',import.meta.url));
   // Source runs from src/server and compiled code from dist/server, both two levels below root.
-  if(existsSync(staticRoot))await app.register(staticFiles,{root:staticRoot,prefix:`${config.basePath}/`,index:false});
+  if(existsSync(staticRoot))await app.register(staticFiles,{root:staticRoot,prefix:`${config.basePath}/`,index:false,setHeaders:(res,filePath)=>{
+    if(filePath.includes(`${path.sep}assets${path.sep}`)||filePath.includes('/assets/'))res.header('Cache-Control','public, max-age=31536000, immutable');
+    else res.header('Cache-Control','no-store');
+  }});
   if(existsSync(staticRoot))app.get(`${config.basePath}/`,async(_request,reply)=>reply.type('text/html').header('Cache-Control','no-store').sendFile('index.html'));
   app.get('/',async(_request,reply)=>reply.redirect(`${config.basePath}/`));
   app.get(config.basePath,async(_request,reply)=>reply.redirect(`${config.basePath}/`));

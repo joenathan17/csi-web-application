@@ -2,7 +2,7 @@
 name: csi-access
 description: Change CSI staff authentication, usernames, password policy, sessions, CSRF, role permissions, or account provisioning. Covers access APIs and shared validation, not invitation mailbox verification.
 metadata:
-  app-version: "0.4.10"
+  app-version: "0.4.13"
 ---
 
 # CSI staff access
@@ -11,7 +11,7 @@ Read [project status](../../../docs/project-status.md), [shared access rules](..
 
 - Staff authenticate with active database usernames/passwords. Trim and lowercase usernames; require 3-32 ASCII letters, digits, dots, underscores, or hyphens with an alphanumeric first character. Email is contact information, not a fallback login.
 - Use shared 8-128 character bounds for new passwords in UI, APIs, and CLI. Preserve existing secure password hashes; do not silently reset credentials when changing validation.
-- Preserve opaque server-side sessions, HttpOnly cookies, CSRF checks, scrypt verification, and server-side least-privilege roles. Username/access changes and disabling accounts revoke their sessions. Hiding a menu is not authorization.
+- Preserve opaque server-side sessions, HttpOnly cookies, CSRF checks, `Sec-Fetch-Site`/Origin enforcement, bounded-concurrency `scrypt` verification, per-username failed-login throttling, and server-side least-privilege roles. Username/access changes and disabling accounts revoke their sessions. Hiding a menu is not authorization.
 - Behind the authorized same-host Nginx, trust only loopback and replace forwarded client headers at the proxy so rate limits identify actual clients. Default proxy trust stays false. Production bootstrap credentials use the configured public URL and are kept in a private operator file, never printed or copied from the development database.
 - Username migrations preserve account IDs, hashes, roles, history, active state, and sessions; resolve collisions deterministically. CLI provisioning preserves an existing account/password and keeps credentials in ignored restricted local storage.
 - Administrative password reset/recovery and MFA are not implemented. Do not imply they exist or add an identity provider as a prerequisite.

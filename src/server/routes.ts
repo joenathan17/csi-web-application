@@ -24,20 +24,38 @@ const distributorSelect=`SELECT d.*,s.id submission_id,s.version,s.reference,s.s
   CASE WHEN s.id IS NULL THEN 'missing' WHEN st.review_interval_days IS NULL THEN 'not_configured'
     WHEN s.submitted_at+(st.review_interval_days*interval '1 day')<now() THEN 'due' ELSE 'current' END review_status
   FROM distributors d CROSS JOIN app_settings st
-  LEFT JOIN LATERAL(SELECT * FROM csi_submissions WHERE distributor_id=d.id ORDER BY version DESC LIMIT 1)s ON true
+  LEFT JOIN LATERAL(SELECT id,version,reference,submitted_at,port_of_discharge FROM csi_submissions WHERE distributor_id=d.id ORDER BY version DESC LIMIT 1)s ON true
   LEFT JOIN generated_documents p ON p.submission_id=s.id`;
 
 export async function registerRoutes(app:FastifyInstance,database:Database,config:AppConfig):Promise<void> {
   const p=`${config.basePath}/api`;
   const access=createAccess(database,config),services=createDistributorServices(database,config),integrations=createIntegrations(config);
   const dummyHash=await hashPassword(secret());
+  const LOGIN_WINDOW_MS=5*60*1000,MAX_USERNAME_FAILURES=10,MAX_TRACKED_USERNAMES=2000;
+  const loginFailures=new Map<string,{count:number;expiresAt:number}>();
+  function checkUsernameThrottle(username:string):void{
+    const now=Date.now(),entry=loginFailures.get(username);
+    if(entry&&entry.expiresAt<=now)loginFailures.delete(username);
+    else if(entry&&entry.count>=MAX_USERNAME_FAILURES)throw new AppError(429,'RATE_LIMITED','Too many sign-in attempts. Please wait before trying again.');
+  }
+  function recordUsernameFailure(username:string):void{
+    const now=Date.now(),existing=loginFailures.get(username);
+    if(existing&&existing.expiresAt>now){existing.count++;return;}
+    if(loginFailures.size>=MAX_TRACKED_USERNAMES){
+      for(const [key,value] of loginFailures)if(value.expiresAt<=now)loginFailures.delete(key);
+      if(loginFailures.size>=MAX_TRACKED_USERNAMES){const oldest=loginFailures.keys().next().value;if(oldest)loginFailures.delete(oldest);}
+    }
+    loginFailures.set(username,{count:1,expiresAt:now+LOGIN_WINDOW_MS});
+  }
   app.get(`${p}/health`,async()=>{await database.query('SELECT 1');return{status:'ok'};});
   app.post(`${p}/auth/login`,{config:{rateLimit:{max:8,timeWindow:'1 minute'}}},async(request,reply)=>{
     checkOrigin(request,config);
     const body=z.object({username:usernameSchema,password:z.string().min(1).max(128)}).strict().parse(request.body);
+    checkUsernameThrottle(body.username);
     const row=(await database.query('SELECT * FROM staff_users WHERE username=$1',[body.username])).rows[0];
     const valid=await verifyPassword(body.password,row?.password_hash??dummyHash);
-    if(!valid || !row?.active) {request.log.warn({event:'staff.sign_in_rejected'},'Staff sign-in rejected');throw new AppError(401,'INVALID_CREDENTIALS','The username or password is incorrect.');}
+    if(!valid || !row?.active) {recordUsernameFailure(body.username);request.log.warn({event:'staff.sign_in_rejected'},'Staff sign-in rejected');throw new AppError(401,'INVALID_CREDENTIALS','The username or password is incorrect.');}
+    loginFailures.delete(body.username);
     const token=secret(),csrf=secret();
     await transaction(database,async client=>{
       await client.query(`INSERT INTO staff_sessions(id,user_id,secret_hash,csrf_token,expires_at) VALUES($1,$2,$3,$4,now()+interval '8 hours')`,[randomUUID(),row.id,digest(token),csrf]);
@@ -56,7 +74,7 @@ export async function registerRoutes(app:FastifyInstance,database:Database,confi
     await database.query('DELETE FROM staff_sessions WHERE id=$1',[session.sessionId]);
     reply.clearCookie('csi_staff',cookieOptions(config));return{ok:true};
   });
-  app.post(`${p}/auth/password`,async request=>{
+  app.post(`${p}/auth/password`,{config:{rateLimit:{max:8,timeWindow:'1 minute'}}},async request=>{
     const {user,sessionId}=await access.staff(request);
     const body=z.object({currentPassword:z.string().max(128),newPassword:PASSWORD}).strict().parse(request.body);
     const row=(await database.query('SELECT password_hash FROM staff_users WHERE id=$1',[user.id])).rows[0];
@@ -70,16 +88,27 @@ export async function registerRoutes(app:FastifyInstance,database:Database,confi
   });
   app.get(`${p}/dashboard`,async request=>{
     await access.staff(request);
-    const rows=(await database.query(`SELECT * FROM(${distributorSelect})r WHERE deleted_at IS NULL`)).rows;
-    const jobs=(await database.query(`SELECT count(*) FILTER(WHERE status IN ('queued','processing'))::int pending,count(*) FILTER(WHERE status IN ('failed','uncertain'))::int failed FROM outbox_jobs`)).rows[0];
-    return{total:rows.length,active:rows.filter(row=>row.status==='active').length,missing:rows.filter(row=>row.status==='active'&&!row.submission_id).length,due:rows.filter(row=>row.status==='active'&&row.review_status==='due').length,withCsi:rows.filter(row=>row.submission_id).length,jobs,recent:(await database.query(`SELECT s.id,s.reference,s.version,s.submitted_at,s.company_name,s.country,p.status pdf_status FROM csi_submissions s JOIN distributors d ON d.id=s.distributor_id LEFT JOIN generated_documents p ON p.submission_id=s.id WHERE d.deleted_at IS NULL ORDER BY s.submitted_at DESC LIMIT 6`)).rows};
+    const [countsResult,jobsResult,recentResult]=await Promise.all([
+      database.query(`SELECT
+        count(*)::int total,
+        count(*) FILTER(WHERE status='active')::int active,
+        count(*) FILTER(WHERE status='active' AND submission_id IS NULL)::int missing,
+        count(*) FILTER(WHERE status='active' AND review_status='due')::int due,
+        count(*) FILTER(WHERE submission_id IS NOT NULL)::int with_csi
+        FROM(${distributorSelect})r WHERE deleted_at IS NULL`),
+      database.query(`SELECT count(*) FILTER(WHERE status IN ('queued','processing'))::int pending,count(*) FILTER(WHERE status IN ('failed','uncertain'))::int failed FROM outbox_jobs`),
+      database.query(`SELECT s.id,s.reference,s.version,s.submitted_at,s.company_name,s.country,p.status pdf_status FROM csi_submissions s JOIN distributors d ON d.id=s.distributor_id LEFT JOIN generated_documents p ON p.submission_id=s.id WHERE d.deleted_at IS NULL ORDER BY s.submitted_at DESC LIMIT 6`),
+    ]);
+    const counts=countsResult.rows[0];
+    return{total:counts.total,active:counts.active,missing:counts.missing,due:counts.due,withCsi:counts.with_csi,jobs:jobsResult.rows[0],recent:recentResult.rows};
   });
   async function distributorList(query:Record<string,unknown>,all=false,activeReport=false) {
     const q=z.object({q:z.string().max(180).default(''),status:z.enum(['all','active','inactive','deleted']).default('all'),country:z.string().max(100).default(''),review:z.enum(['all','due','current','missing','not_configured']).default('all'),csi:z.enum(['all','present','missing']).default('all'),page:z.coerce.number().int().min(1).max(100000).default(1)}).parse(query);
-    const args:unknown[]=[`%${q.q}%`,activeReport?'active':q.status,q.country,q.review,q.csi];
-    const where=`WHERE (name ILIKE $1 OR id::text ILIKE $1 OR COALESCE(external_code,'') ILIKE $1)
+    const escapedSearch=q.q.trim().replace(/[\\%_]/g,'\\$&');
+    const args:unknown[]=[`%${escapedSearch}%`,activeReport?'active':q.status,q.country.trim(),q.review,q.csi];
+    const where=`WHERE (name ILIKE $1 ESCAPE '\\' OR id::text ILIKE $1 ESCAPE '\\' OR COALESCE(external_code,'') ILIKE $1 ESCAPE '\\')
       AND CASE WHEN $2='deleted' THEN deleted_at IS NOT NULL ELSE deleted_at IS NULL AND ($2='all' OR status=$2) END
-      AND ($3='' OR country=$3) AND ($4='all' OR review_status=$4)
+      AND ($3='' OR lower(country)=lower($3)) AND ($4='all' OR review_status=$4)
       AND ($5='all' OR ($5='present' AND submission_id IS NOT NULL) OR ($5='missing' AND submission_id IS NULL))`;
     const rows=(await database.query(`SELECT r.*,count(*) OVER()::int total_count FROM(${distributorSelect})r ${where} ORDER BY lower(name)${all?'':' LIMIT 20 OFFSET $6'}`,all?args:[...args,(q.page-1)*20])).rows;
     return{rows,total:rows[0]?.total_count??0,page:q.page,pageSize:20};
@@ -91,10 +120,12 @@ export async function registerRoutes(app:FastifyInstance,database:Database,confi
     await access.staff(request);const id=idOf(request.params);
     const distributor=(await database.query(`SELECT * FROM(${distributorSelect})r WHERE id=$1`,[id])).rows[0];
     if(!distributor)throw new AppError(404,'DISTRIBUTOR_NOT_FOUND','Distributor not found.');
-    const history=(await database.query(`SELECT s.*,p.status pdf_status,p.smb_status,p.error_code FROM csi_submissions s LEFT JOIN generated_documents p ON p.submission_id=s.id WHERE s.distributor_id=$1 ORDER BY s.version DESC`,[id])).rows;
-    const invitations=(await database.query(`SELECT id,CASE WHEN state='active' AND expires_at<=now() THEN 'expired' ELSE state END state,email,expires_at,created_at,delivery_method FROM invitations WHERE distributor_id=$1 ORDER BY created_at DESC LIMIT 10`,[id])).rows;
-    const reasons=(await database.query(`SELECT r.reason,r.created_at,u.display_name actor FROM distributor_change_reasons r JOIN staff_users u ON u.id=r.actor_id WHERE distributor_id=$1 ORDER BY r.created_at DESC LIMIT 10`,[id])).rows;
-    return{distributor,history,invitations,reasons};
+    const [history,invitations,reasons]=await Promise.all([
+      database.query(`SELECT s.*,p.status pdf_status,p.smb_status,p.error_code FROM csi_submissions s LEFT JOIN generated_documents p ON p.submission_id=s.id WHERE s.distributor_id=$1 ORDER BY s.version DESC`,[id]),
+      database.query(`SELECT id,CASE WHEN state='active' AND expires_at<=now() THEN 'expired' ELSE state END state,email,expires_at,created_at,delivery_method FROM invitations WHERE distributor_id=$1 ORDER BY created_at DESC LIMIT 10`,[id]),
+      database.query(`SELECT r.reason,r.created_at,u.display_name actor FROM distributor_change_reasons r JOIN staff_users u ON u.id=r.actor_id WHERE distributor_id=$1 ORDER BY r.created_at DESC LIMIT 10`,[id]),
+    ]);
+    return{distributor,history:history.rows,invitations:invitations.rows,reasons:reasons.rows};
   });
   app.post(`${p}/distributors/:id/invitations`,async request=>{const{user}=await access.staff(request,'manage');return services.invite(idOf(request.params),request.body,user);});
   app.post(`${p}/invitations/:id/revoke`,async request=>{
@@ -102,7 +133,8 @@ export async function registerRoutes(app:FastifyInstance,database:Database,confi
     await transaction(database,async client=>{
       const inv=(await client.query('SELECT distributor_id FROM invitations WHERE id=$1',[id])).rows[0];if(!inv)throw new AppError(404,'INVITATION_NOT_FOUND','Invitation not found.');
       await lockDistributor(client,inv.distributor_id);
-      await client.query(`UPDATE invitations SET state='revoked',otp_hash=NULL WHERE id=$1 AND state='active'`,[id]);
+      const updated=await client.query(`UPDATE invitations SET state='revoked',otp_hash=NULL WHERE id=$1 AND state='active'`,[id]);
+      if(!updated.rowCount)throw new AppError(409,'INVITATION_NOT_ACTIVE','Only an active invitation can be revoked.');
       await client.query(`UPDATE outbox_jobs SET status='cancelled',encrypted_payload=NULL WHERE source_id=$1 AND kind='email' AND status='queued'`,[id]);
       await recordAudit(client,{actorKind:'staff',actorId:user.id,action:'invitation.revoked',entityType:'invitation',entityId:id,context:{newStatus:'revoked'}});
     });return{ok:true};
@@ -149,7 +181,8 @@ export async function registerRoutes(app:FastifyInstance,database:Database,confi
     if(!document || document.status!=='stored')throw new AppError(409,'PDF_NOT_READY','The PDF is still processing or needs support attention.');
     let bytes:Buffer;
     try{bytes=await integrations.readPdf(document);}catch{throw new AppError(503,'PDF_UNAVAILABLE','The stored PDF is unavailable. Please contact support.');}
-    return reply.type('application/pdf').header('Content-Disposition',`attachment; filename="${document.reference}.pdf"`).send(bytes);
+    const safeFilename=String(document.reference??'csi-document').replace(/[^A-Za-z0-9._-]/g,'_').slice(0,80)||'csi-document';
+    return reply.type('application/pdf').header('Content-Disposition',`attachment; filename="${safeFilename}.pdf"`).send(bytes);
   });
   app.get(`${p}/settings/distributor-numbering`,async request=>{await access.staff(request);return numberingStatus(database);});
   app.post(`${p}/settings/distributor-numbering`,async request=>{
@@ -167,7 +200,7 @@ export async function registerRoutes(app:FastifyInstance,database:Database,confi
     });return{ok:true};
   });
   app.get(`${p}/users`,async request=>{await access.staff(request,'users');return{users:(await database.query('SELECT id,username,email,display_name,role,active,created_at,last_login_at FROM staff_users ORDER BY created_at')).rows};});
-  app.post(`${p}/users`,async request=>{
+  app.post(`${p}/users`,{config:{rateLimit:{max:20,timeWindow:'1 minute'}}},async request=>{
     const{user}=await access.staff(request,'users');
     const body=z.object({username:usernameSchema,email:z.email().max(254).transform(value=>value.toLowerCase()),displayName:z.string().trim().min(2).max(150),password:PASSWORD,role:z.enum(ROLES)}).strict().parse(request.body);
     const hash=await hashPassword(body.password),id=randomUUID();
@@ -239,21 +272,33 @@ export async function registerRoutes(app:FastifyInstance,database:Database,confi
       await recordAudit(client,{actorKind:'staff',actorId:user.id,action:`deletion.${body.decision}`,entityType:'distributor',entityId:row.target_id,context:{newStatus:body.decision}});
     });return{ok:true};
   });
+  const executingDeletions=new Set<string>();
   app.post(`${p}/deletions/:id/execute`,async request=>{
     const{user}=await access.staff(request,'manage');const id=idOf(request.params);z.object({confirmed:z.literal(true)}).strict().parse(request.body);
+    if(executingDeletions.has(id))throw new AppError(409,'DELETION_IN_PROGRESS','Permanent deletion is already running for this request.');
+    executingDeletions.add(id);
     try {
-      await transaction(database,async client=>{
+      const plan=await transaction(database,async client=>{
         const deletion=(await client.query('SELECT * FROM deletion_requests WHERE id=$1 FOR UPDATE',[id])).rows[0];
         if(!deletion||!['approved','failed'].includes(deletion.status)||!deletion.approver_id||deletion.approver_id===deletion.requester_id)throw new AppError(409,'APPROVAL_REQUIRED','A separate approval is required before permanent deletion.');
         const distributor=await lockDistributor(client,deletion.target_id,true);if(!distributor.deleted_at)throw new AppError(409,'ARCHIVE_FIRST','The distributor must remain archived.');
         const jobs=(await client.query(`SELECT id,kind,status FROM outbox_jobs WHERE distributor_id=$1 FOR UPDATE`,[distributor.id])).rows;
         if(jobs.some(job=>job.status==='processing'||(job.kind==='pdf'&&job.status==='uncertain')))throw new AppError(409,'PROCESSING_UNRESOLVED','Resolve processing or uncertain PDF work before permanent deletion.');
+        await client.query(`UPDATE outbox_jobs SET status='cancelled',encrypted_payload=NULL WHERE distributor_id=$1 AND status='queued'`,[distributor.id]);
         const files=(await client.query(`SELECT p.* FROM generated_documents p JOIN csi_submissions s ON s.id=p.submission_id WHERE s.distributor_id=$1`,[distributor.id])).rows;
-        for(const file of files){
-          if(file.file_id)await integrations.deletePdf(file);
-          else if(config.storageDriver==='local'||config.storageDriver==='filesystem')await integrations.deletePdf({storage_driver:config.storageDriver,file_id:file.submission_id,file_path:`csi/${distributor.storage_folder}/${file.submission_id}.pdf`});
-        }
-        if(config.emailDriver==='local')for(const job of jobs.filter(job=>job.kind==='email'))await rm(scopedPath(config.emailDirectory,`${job.id}.json`),{force:true});
+        return{distributorId:distributor.id as string,storageFolder:distributor.storage_folder as string,files,emailJobIds:jobs.filter(job=>job.kind==='email').map(job=>job.id as string)};
+      });
+      for(const file of plan.files){
+        if(file.file_id)await integrations.deletePdf(file);
+        else if(config.storageDriver==='local'||config.storageDriver==='filesystem')await integrations.deletePdf({storage_driver:config.storageDriver,file_id:file.submission_id,file_path:`csi/${plan.storageFolder}/${file.submission_id}.pdf`});
+      }
+      if(config.emailDriver==='local')for(const jobId of plan.emailJobIds)await rm(scopedPath(config.emailDirectory,`${jobId}.json`),{force:true});
+      await transaction(database,async client=>{
+        const deletion=(await client.query('SELECT * FROM deletion_requests WHERE id=$1 FOR UPDATE',[id])).rows[0];
+        if(!deletion||!['approved','failed'].includes(deletion.status))throw new AppError(409,'APPROVAL_REQUIRED','A separate approval is required before permanent deletion.');
+        const distributor=await lockDistributor(client,plan.distributorId,true);if(!distributor.deleted_at)throw new AppError(409,'ARCHIVE_FIRST','The distributor must remain archived.');
+        const jobs=(await client.query(`SELECT kind,status FROM outbox_jobs WHERE distributor_id=$1 FOR UPDATE`,[distributor.id])).rows;
+        if(jobs.some(job=>job.status==='processing'||(job.kind==='pdf'&&job.status==='uncertain')))throw new AppError(409,'PROCESSING_UNRESOLVED','Resolve processing or uncertain PDF work before permanent deletion.');
         await client.query('DELETE FROM distributors WHERE id=$1',[distributor.id]);
         await client.query(`UPDATE deletion_requests SET status='completed',completed_at=now(),error_code=NULL WHERE id=$1`,[id]);
         await recordAudit(client,{actorKind:'staff',actorId:user.id,action:'deletion.completed',entityType:'distributor',entityId:distributor.id,context:{newStatus:'deleted'}});
@@ -261,7 +306,8 @@ export async function registerRoutes(app:FastifyInstance,database:Database,confi
     }catch(error){
       if(error instanceof IntegrationError || !(error instanceof AppError))await database.query(`UPDATE deletion_requests SET status='failed',error_code='DELETE_FAILED' WHERE id=$1 AND status IN ('approved','failed')`,[id]);
       throw error;
-    }return{ok:true};
+    }finally{executingDeletions.delete(id);}
+    return{ok:true};
   });
   if(!config.production && config.emailDriver==='local')app.get(`${p}/development/mail`,async request=>{
     await access.staff(request,'manage');let files:string[]=[];try{files=(await readdir(config.emailDirectory)).filter(file=>/^[a-f0-9-]{36}\.json$/.test(file));}catch{}

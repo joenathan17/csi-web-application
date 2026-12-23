@@ -1,5 +1,23 @@
 import { createHash, randomBytes, scrypt, timingSafeEqual, createCipheriv, createDecipheriv, createHmac } from 'node:crypto';
-const scryptAsync = (password:string,salt:string):Promise<Buffer> => new Promise((resolve,reject)=>scrypt(password,salt,64,{N:32768,r:8,p:1,maxmem:64*1024*1024},(error,key)=>error?reject(error):resolve(key)));
+export const MAX_CONCURRENT_SCRYPT = 3;
+export const MAX_QUEUED_SCRYPT = 16;
+let activeScrypt = 0;
+const scryptQueue: (() => void)[] = [];
+async function withScryptSlot<T>(work: () => Promise<T>): Promise<T> {
+  if (activeScrypt >= MAX_CONCURRENT_SCRYPT) {
+    if (scryptQueue.length >= MAX_QUEUED_SCRYPT) {
+      throw new AppError(503, 'AUTH_BUSY', 'Authentication is busy. Please wait a moment and try again.');
+    }
+    await new Promise<void>(resolve => scryptQueue.push(resolve));
+  }
+  activeScrypt++;
+  try { return await work(); }
+  finally {
+    activeScrypt--;
+    scryptQueue.shift()?.();
+  }
+}
+const scryptAsync = (password:string,salt:string):Promise<Buffer> => withScryptSlot(() => new Promise((resolve,reject)=>scrypt(password,salt,64,{N:32768,r:8,p:1,maxmem:64*1024*1024},(error,key)=>error?reject(error):resolve(key))));
 export const secret = () => randomBytes(32).toString('base64url');
 export const digest = (value:string) => createHash('sha256').update(value).digest('hex');
 export async function hashPassword(password:string):Promise<string> {

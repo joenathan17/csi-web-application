@@ -28,12 +28,12 @@ cd "$target"
 runuser -u csi -- env PATH="$PATH" npm ci --cache /opt/apps/csi/build-cache/npm --no-audit --no-fund
 runuser -u csi -- env PATH="$PATH" npm_config_cache="$npm_config_cache" npm run check
 runuser -u csi -- env PATH="$PATH" npm_config_cache="$npm_config_cache" npm run build
-# Database tests use their own empty database and generated schemas.
-ln -s /etc/apps/csi/verify.env .env
-trap 'rm -f -- "$target/.env"' EXIT
-node --env-file=/etc/apps/csi/verify.env scripts/migrate.mjs
-npm run test:db
-rm -f -- .env
+# Database tests use their own isolated role/database and generated schemas under non-root user csi.
+install -m 0600 -o csi -g csi /etc/apps/csi/verify.env "$target/.env"
+trap 'rm -rf -- "$target/.env" "$target/.local"' EXIT
+runuser -u csi -- env PATH="$PATH" node --env-file=.env scripts/migrate.mjs
+runuser -u csi -- env PATH="$PATH" npm_config_cache="$npm_config_cache" npm run test:db
+rm -rf -- .env .local
 trap - EXIT
 node --env-file=/etc/apps/csi/migration.env scripts/migrate.mjs
 node --env-file=/etc/apps/csi/app.env --env-file=/etc/apps/csi/migration.env scripts/create-user.mjs --credentials-file .local/first-login.txt
@@ -43,6 +43,7 @@ if test -f .local/first-login.txt; then
     chown root:root /etc/apps/csi/first-login.txt
     chmod 0600 /etc/apps/csi/first-login.txt
 fi
+rm -rf -- .local
 chown -R root:csi "$target"
 chmod -R o-rwx "$target"
 # Publish only after build, unit/governance checks, and database tests pass.

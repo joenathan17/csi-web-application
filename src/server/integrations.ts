@@ -21,13 +21,22 @@ export function scopedPath(root:string,relative:string):string {
 function bridgeHeaders(config:AppConfig):Record<string,string> {
   return { 'X-Bridge-Token':config.iodBridgeToken,'X-App-Code':config.iodAppCode,'X-App-Secret':config.iodAppSecret };
 }
-async function request(config:AppConfig,route:string,init:RequestInit):Promise<Response> {
+const UNREACHABLE_CODES = new Set(['ECONNREFUSED','ENOTFOUND','EAI_AGAIN','ENETUNREACH','EHOSTUNREACH','EADDRNOTAVAIL']);
+function isUnreachableError(error:unknown):boolean {
+  if (!error || typeof error !== 'object') return false;
+  const candidate = error as {code?:unknown;cause?:unknown;errors?:unknown};
+  if (typeof candidate.code === 'string' && UNREACHABLE_CODES.has(candidate.code)) return true;
+  if (Array.isArray(candidate.errors) && candidate.errors.length > 0 && candidate.errors.every(isUnreachableError)) return true;
+  return isUnreachableError(candidate.cause);
+}
+async function request(config:AppConfig,route:string,init:RequestInit,timeoutMs=20000):Promise<Response> {
   try {
-    const response = await fetch(`${config.iodBaseUrl}${route}`,{ ...init,headers:{ ...bridgeHeaders(config),...init.headers },signal:AbortSignal.timeout(20000),redirect:'error' });
+    const response = await fetch(`${config.iodBaseUrl}${route}`,{ ...init,headers:{ ...bridgeHeaders(config),...init.headers },signal:AbortSignal.timeout(timeoutMs),redirect:'error' });
     if (!response.ok) throw new IntegrationError(`IOD_HTTP_${response.status}`,response.status>=500);
     return response;
   } catch(error) {
     if (error instanceof IntegrationError) throw error;
+    if (isUnreachableError(error)) throw new IntegrationError('IOD_UNREACHABLE',false);
     throw new IntegrationError('IOD_OUTCOME_UNKNOWN',true);
   }
 }
@@ -40,8 +49,8 @@ export function createIntegrations(config:AppConfig) {
         await writeFile(scopedPath(config.emailDirectory,`${id}.json`),JSON.stringify({ id,createdAt:new Date().toISOString(),...message }),{ mode:0o600 });
         return;
       }
-      // Confirmed against the published SendMailRequestDto; response delivery semantics remain provider-owned.
-      const response=await request(config,'/api/v1/mail/send',{ method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({to:[message.to],subject:message.subject,body:message.text,isHtml:false}) });
+      // Confirmed against the published SendMailRequestDto; allow 60s for slow SMTP handoffs.
+      const response=await request(config,'/api/v1/mail/send',{ method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({to:[message.to],subject:message.subject,body:message.text,isHtml:false}) },60000);
       let result:{success?:boolean};
       try { result=await response.json() as {success?:boolean}; } catch { throw new IntegrationError('IOD_EMAIL_RESPONSE_UNKNOWN',true); }
       if(result.success!==true) throw new IntegrationError('IOD_EMAIL_OUTCOME_UNKNOWN',true);
@@ -63,7 +72,7 @@ export function createIntegrations(config:AppConfig) {
       const form=new FormData();
       form.set('file',new Blob([new Uint8Array(bytes)],{type:'application/pdf'}),`${submissionId}.pdf`);
       const subDir=config.iodNestedPaths?`csi/${folder}`:'csi';
-      const response=await request(config,`/api/v1/files/upload?subDir=${encodeURIComponent(subDir)}`,{method:'POST',body:form});
+      const response=await request(config,`/api/v1/files/upload?subDir=${encodeURIComponent(subDir)}`,{method:'POST',body:form},30000);
       let data:unknown;
       try { data=await response.json(); } catch { throw new IntegrationError('IOD_UPLOAD_RESPONSE_UNKNOWN',true); }
       if(!data||typeof data!=='object'||(data as {success?:boolean}).success!==true)throw new IntegrationError('IOD_UPLOAD_NOT_ACCEPTED',true);
@@ -73,7 +82,7 @@ export function createIntegrations(config:AppConfig) {
     },
     async readPdf(file:{storage_driver:string;file_path:string|null;file_id:string}):Promise<Buffer> {
       if ((file.storage_driver==='local'||file.storage_driver==='filesystem') && file.file_path) return readFile(scopedPath(config.storageDirectory,file.file_path));
-      const response=await request(config,`/api/v1/files/stream/${encodeURIComponent(file.file_id)}`,{method:'GET'});
+      const response=await request(config,`/api/v1/files/stream/${encodeURIComponent(file.file_id)}`,{method:'GET'},30000);
       const size=Number(response.headers.get('content-length'));
       if (size>10*1024*1024) throw new IntegrationError('PDF_SIZE_EXCEEDED');
       const chunks:Uint8Array[]=[]; let total=0;

@@ -20,7 +20,7 @@
 - The release installer builds and tests as `csi-deploy` and migrates as `csi-migrate`, both unprivileged. It has deployed the current VPS release.
 - Only administrators can supply a specific distributor number; others receive the next one automatically.
 - Production can use private persistent filesystem storage with an explicit absolute directory. The authorized VPS profile selects verified Node 24, with Linux service/release scripts, separate PostgreSQL owner/runtime roles, and prepared same-host proxy configuration. An explicit disabled-mail mode blocks invitation/OTP creation and shows a staff notice; it never substitutes development previews for production delivery.
-- VPS release `0.4.16-20261223T141904Z` is active and enabled at https://apps.intlops.digital/CSI/, with CSI listening only on `127.0.0.1:3002`. The Linux build, 30 unit/governance checks, 21 isolated database checks, and live health, sign-in, export, and stored-PDF checks passed. The production counter, IOD settings, and existing accounts were preserved; no live test email was sent.
+- VPS release `0.4.17-20261223T145554Z` is active and enabled at https://apps.intlops.digital/CSI/, with CSI listening only on `127.0.0.1:3002`. The Linux build, 30 unit/governance checks, 27 isolated database checks, and live health, sign-in, export, and stored-PDF checks passed. The production counter, IOD settings, and existing accounts were preserved; no live test email was sent.
 
 ## Remaining dependencies and acceptance work
 

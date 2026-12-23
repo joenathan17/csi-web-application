@@ -8,7 +8,7 @@ import { recordAudit } from './audit.ts';
 import { queueEmail } from './jobs.ts';
 import { allocateDistributorCode } from './numbering.ts';
 import { AppError,secret,digest,otpDigest,invalidLink } from './security.ts';
-import {formForVersion,FORM_VERSION,FREIGHT_SHIPMENT_VERSION,ADVANCE_SHIPMENT_VERSION,PREVIOUS_SHIPMENT_VERSION,ROUTING_SHIPMENT_VERSION,type StaffUser} from '../shared/form.ts';
+import {ROLE_PERMISSIONS,formForVersion,FORM_VERSION,FREIGHT_SHIPMENT_VERSION,ADVANCE_SHIPMENT_VERSION,PREVIOUS_SHIPMENT_VERSION,ROUTING_SHIPMENT_VERSION,type StaffUser} from '../shared/form.ts';
 import {saveShipmentDetails} from './shipment-data.ts';
 
 const teamContact=z.object({
@@ -49,6 +49,8 @@ export function createDistributorServices(database:Database,config:AppConfig) {
       const body=distributorSchema.parse(input);
       return transaction(database,async client=>{
         const previous=id?await lockDistributor(client,id):null;
+        // A supplied number moves the shared counter, which cannot be lowered again.
+        if(!previous?.external_code && /^\d+$/.test(body.externalCode??'') && !ROLE_PERMISSIONS[user.role].includes('settings')) throw new AppError(403,'PERMISSION_DENIED','Only an administrator can choose a distributor number. Leave it blank to assign the next one.');
         if(previous && (previous.status!==body.status || previous.pic_email!==body.picEmail || (previous.pic_verified_at && !body.picVerified)) && !body.reason) throw new AppError(400,'REASON_REQUIRED','Provide a reason for status or contact changes.');
         const distributorId=id??randomUUID();
         if(previous?.external_code && body.externalCode!==undefined && body.externalCode!==previous.external_code)throw new AppError(409,'DISTRIBUTOR_CODE_IMMUTABLE','An assigned distributor code cannot be changed.');
@@ -89,7 +91,7 @@ export function createDistributorServices(database:Database,config:AppConfig) {
         return {id:invitationId,url,expiresAt,deliveryMethod:body.method};
       });
     },
-    async open(token:string) {
+    async open(token:string,currentSession='') {
       return transaction(database,async client=>{
         const initial=(await client.query('SELECT distributor_id FROM invitations WHERE token_hash=$1',[digest(token)])).rows[0];
         if(!initial) throw invalidLink();
@@ -97,13 +99,19 @@ export function createDistributorServices(database:Database,config:AppConfig) {
         const invitation=(await client.query('SELECT * FROM invitations WHERE token_hash=$1 FOR UPDATE',[digest(token)])).rows[0];
         if(!invitation || invitation.state!=='active' || new Date(invitation.expires_at)<=new Date() || distributor.status!=='active' || distributor.deleted_at) throw invalidLink();
         if(!formForVersion(invitation.form_version)) throw new AppError(409,'FORM_VERSION_UNAVAILABLE','Please ask Logistics to replace this invitation for the current form.');
-        const tokenValue=secret(),csrf=secret();
         const expiry=new Date(Math.min(Date.now()+30*60000,new Date(invitation.expires_at).getTime()));
+        // Tabs of one browser share a cookie: a new session would invalidate the tab already open.
+        const existing=currentSession?(await client.query('SELECT id,csrf_token,verified_at FROM public_sessions WHERE secret_hash=$1 AND invitation_id=$2 AND expires_at>now()',[digest(currentSession),invitation.id])).rows[0]:undefined;
+        const tokenValue=existing?currentSession:secret(),csrf:string=existing?existing.csrf_token:secret();
         // Other tabs or devices may still be waiting for their code; only bound how many can wait.
-        await client.query(`DELETE FROM public_sessions WHERE invitation_id=$1 AND (expires_at<=now() OR id IN (
-          SELECT id FROM public_sessions WHERE invitation_id=$1 AND verified_at IS NULL ORDER BY created_at DESC OFFSET $2))`,[invitation.id,MAX_PENDING_SESSIONS-1]);
-        await client.query(`INSERT INTO public_sessions(id,invitation_id,secret_hash,csrf_token,expires_at) VALUES($1,$2,$3,$4,$5)`,[randomUUID(),invitation.id,digest(tokenValue),csrf,expiry]);
-        if(!invitation.otp_sent_at || Date.now()-new Date(invitation.otp_sent_at).getTime()>=60000) await issueCode(client,config,invitation);
+        if(existing){
+          await client.query('UPDATE public_sessions SET expires_at=$2 WHERE id=$1 AND verified_at IS NULL',[existing.id,expiry]);
+        }else{
+          await client.query(`DELETE FROM public_sessions WHERE invitation_id=$1 AND (expires_at<=now() OR id IN (
+            SELECT id FROM public_sessions WHERE invitation_id=$1 AND verified_at IS NULL ORDER BY created_at DESC OFFSET $2))`,[invitation.id,MAX_PENDING_SESSIONS-1]);
+          await client.query(`INSERT INTO public_sessions(id,invitation_id,secret_hash,csrf_token,expires_at) VALUES($1,$2,$3,$4,$5)`,[randomUUID(),invitation.id,digest(tokenValue),csrf,expiry]);
+        }
+        if(!existing?.verified_at && (!invitation.otp_sent_at || Date.now()-new Date(invitation.otp_sent_at).getTime()>=60000)) await issueCode(client,config,invitation);
         await recordAudit(client,{actorKind:'public',action:'mailbox.verification_requested',entityType:'invitation',entityId:invitation.id});
         return {token:tokenValue,csrf};
       });

@@ -2,7 +2,7 @@
 name: csi-ui
 description: Change CSI React layouts, responsive tables, dialogs, loading feedback, sidebar motion, page navigation, or version/release-history presentation. Use for browser interaction behavior rather than backend business or access policy.
 metadata:
-  app-version: "0.4.14"
+  app-version: "0.4.15"
 ---
 
 # CSI interface and interaction

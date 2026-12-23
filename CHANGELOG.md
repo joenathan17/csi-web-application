@@ -2,6 +2,12 @@
 
 Application versions follow semantic versioning. The SRS has a separate document version.
 
+## [0.4.15] - 2026-12-23
+
+### Changed
+
+- Restrict supplied distributor numbers to administrators, keep the same browser session when a link is reopened, hide receipts from unverified visitors, protect sign-in counters from flooding, and isolate installer credentials from build code
+
 ## [0.4.14] - 2026-12-23
 
 ### Changed

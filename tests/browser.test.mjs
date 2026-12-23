@@ -124,6 +124,8 @@ test('desktop and mobile staff/customer workflow reaches a saved CSI and downloa
     await customer.getByRole('heading',{name:'Check your inbox'}).waitFor();await checkReleaseHistory(customer);assert.match(new URL(customer.url()).pathname,/\/CSI\/invite$/);assert.equal(new URL(customer.url()).hash,'');
     await page.getByRole('dialog').getByRole('button',{name:'Close dialog'}).click();await page.getByRole('link',{name:'Development mail DEV'}).click();
     const mail=page.locator('.mail-card').filter({has:page.getByRole('heading',{name:'Your CSI verification code'})});await mail.waitFor({timeout:15000}).catch(async()=>{await page.getByRole('button',{name:'Refresh',exact:true}).click();await mail.waitFor();});const message=await mail.locator('pre').textContent();const code=message.match(/\b\d{6}\b/)[0];
+    // Opening the link again in a second tab of the same browser must leave the first tab usable.
+    const secondTab=await publicContext.newPage();await secondTab.goto(inviteUrl);await secondTab.getByRole('heading',{name:'Check your inbox'}).waitFor();await secondTab.close();
     await waitReady(customer);await customer.getByRole('textbox',{name:'Verification code'}).fill(code);await customer.getByRole('button',{name:'Verify email',exact:true}).click();await customer.getByRole('heading',{name:'Customer Shipment Instruction',exact:true}).waitFor();
     const dimensions=await customer.evaluate(()=>({viewport:innerWidth,content:document.documentElement.scrollWidth}));assert.equal(dimensions.viewport,390);assert.ok(dimensions.content<=390,'Public form must not overflow the mobile viewport');
     assert.equal(await customer.getByRole('textbox',{name:'Verified email address *'}).getAttribute('readonly'),'');

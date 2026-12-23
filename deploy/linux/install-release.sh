@@ -17,6 +17,8 @@ if test "$(grep -c '^DATABASE_URL=' /etc/apps/csi/verify.env)" != 1 ||
     exit 1
 fi
 id csi-deploy >/dev/null 2>&1 || useradd --system --user-group --no-create-home --home-dir /opt/apps/csi/build-cache --shell /usr/sbin/nologin csi-deploy
+# csi-migrate holds production credentials and never runs a build, so nothing a build leaves behind can read them.
+id csi-migrate >/dev/null 2>&1 || useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin csi-migrate
 runtime=/opt/apps/csi/runtime/current
 export PATH="$runtime/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 export npm_config_cache=/opt/apps/csi/build-cache/npm
@@ -31,8 +33,29 @@ with tarfile.open(sys.argv[1]) as archive:
 PY
 work=$(mktemp -d)
 chmod 0711 "$work"
-stop_deploy() { pkill -KILL -u csi-deploy 2>/dev/null || true; }
-trap 'stop_deploy; rm -rf -- "$work" "$target/.env" "$target/.local"' EXIT
+# Scheduled jobs would outlive the processes and tamper with a later release, so they go first.
+stop_deploy() {
+    crontab -r -u csi-deploy 2>/dev/null || true
+    for job in $(atq 2>/dev/null | awk '$NF == "csi-deploy" { print $1 }'); do atrm "$job" || true; done
+    pkill -KILL -u csi-deploy 2>/dev/null || true
+}
+# The generated admin password exists nowhere else, so save it even if a later step fails.
+save_login() {
+    local source="$work/owner/.local/first-login.txt" destination=/etc/apps/csi/first-login.txt
+    if test ! -f "$source" || test -L "$source"; then return 0; fi
+    test ! -e "$destination" || destination="/etc/apps/csi/first-login-$release.txt"
+    # Explicit: errexit is off inside a function called with ||, and the source must survive a failed copy.
+    install -m 0600 -o root -g root "$source" "$destination" || return 1
+    rm -f -- "$source"
+    echo "New admin login saved to $destination"
+}
+cleanup() {
+    stop_deploy
+    save_login || { echo "Admin login could not be saved; it remains in $work" >&2; return; }
+    pkill -KILL -u csi-migrate 2>/dev/null || true
+    rm -rf -- "$work" "$target/.env" "$target/.local"
+}
+trap cleanup EXIT
 install -d -m 0750 "$target"
 tar -xzf "$archive" --no-same-owner --no-same-permissions -C "$target"
 # Taken before any unprivileged code can change it: systemd loads this file as root.
@@ -44,12 +67,16 @@ if ! runuser -u csi-deploy -- "$runtime/bin/node" --version >/dev/null; then
     echo 'csi-deploy cannot run the Node runtime from the release directory; check directory permissions' >&2
     exit 1
 fi
-as_deploy() { runuser -u csi-deploy -- env PATH="$PATH" npm_config_cache="$npm_config_cache" "$@"; }
+# A fresh HOME per release, so settings such as .npmrc cannot carry over from an earlier build.
+install -d -m 0700 -o csi-deploy -g csi-deploy "$work/home"
+as_deploy() { runuser -u csi-deploy -- env HOME="$work/home" PATH="$PATH" npm_config_cache="$npm_config_cache" "$@"; }
 as_deploy npm ci --cache /opt/apps/csi/build-cache/npm --no-audit --no-fund
 as_deploy npm run check
 as_deploy npm run build
 # Database tests use their own isolated role/database and generated schemas.
-install -m 0600 -o csi-deploy -g csi-deploy /etc/apps/csi/verify.env "$target/.env"
+# Written by csi-deploy itself: root must not write into a directory build code can fill with links.
+stop_deploy
+as_deploy sh -c 'rm -rf .env && umask 077 && cat > .env' < /etc/apps/csi/verify.env
 as_deploy node --env-file=.env scripts/migrate.mjs
 as_deploy npm run test:db
 # Freeze the release before production credentials are used: end leftover processes, remove write access.
@@ -59,19 +86,15 @@ chown -R root:csi "$target"
 chmod -R u-s,g-s,g-w,o-rwx "$target"
 # Migration and account creation run unprivileged, reading the frozen release through the csi group.
 private="$work/owner"
-install -d -m 0700 -o csi-deploy -g csi-deploy "$private"
-install -m 0400 -o csi-deploy -g csi-deploy /etc/apps/csi/app.env "$private/app.env"
-install -m 0400 -o csi-deploy -g csi-deploy /etc/apps/csi/migration.env "$private/migration.env"
-as_owner() { runuser -u csi-deploy -g csi -- env PATH="$PATH" "$@"; }
+install -d -m 0700 -o csi-migrate -g csi-migrate "$private"
+install -m 0400 -o csi-migrate -g csi-migrate /etc/apps/csi/app.env "$private/app.env"
+install -m 0400 -o csi-migrate -g csi-migrate /etc/apps/csi/migration.env "$private/migration.env"
+as_owner() { runuser -u csi-migrate -g csi -- env PATH="$PATH" "$@"; }
 as_owner node --env-file="$private/migration.env" scripts/migrate.mjs
 # The credentials file is written under the private directory, not the read-only release.
 (cd "$private" && as_owner node --env-file=app.env --env-file=migration.env "$target/scripts/create-user.mjs" --credentials-file .local/first-login.txt)
-if test -f "$private/.local/first-login.txt"; then
-    test ! -L "$private/.local/first-login.txt"
-    test ! -e /etc/apps/csi/first-login.txt
-    install -m 0600 -o root -g root "$private/.local/first-login.txt" /etc/apps/csi/first-login.txt
-fi
-stop_deploy
+pkill -KILL -u csi-migrate 2>/dev/null || true
+save_login
 rm -rf -- "$private"
 # Publish only after build, unit/governance checks, and database tests pass.
 if test -L /opt/apps/csi/app; then

@@ -74,6 +74,9 @@ test('failed sign-ins lock one address, not the account, and distributed guessin
   assert.equal(throttle.blocked('admin','new-bot'),true);
   assert.equal(throttle.blocked('admin','office'),false);
   assert.equal(throttle.blocked('other','new-bot'),false);
+  // Flooding the counters with invented usernames must not reset a real one.
+  for(let attempt=0;attempt<20000;attempt++)throttle.failed(`junk-${attempt}`,`flood-${attempt}`);
+  assert.equal(throttle.blocked('admin','new-bot'),true);
   time+=LOGIN_WINDOW_MS;
   assert.equal(throttle.blocked('admin','attacker'),false);
   assert.equal(throttle.blocked('admin','new-bot'),false);

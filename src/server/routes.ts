@@ -304,12 +304,13 @@ export async function registerRoutes(app:FastifyInstance,database:Database,confi
   // Public endpoints deliberately use a separate cookie and never expose staff resources.
   app.post(`${p}/public/open`,{config:{rateLimit:{max:15,timeWindow:'1 minute'}}},async(request,reply)=>{
     checkOrigin(request,config);const body=z.object({token:z.string().regex(/^[A-Za-z0-9_-]{43}$/)}).strict().parse(request.body);
-    const session=await services.open(body.token);setSessionCookie(reply,config,'csi_public',session.token,1800);
+    const session=await services.open(body.token,request.cookies.csi_public);setSessionCookie(reply,config,'csi_public',session.token,1800);
     return{csrf:session.csrf};
   });
   app.get(`${p}/public/session`,async request=>{
     const session=await access.publicSession(request);
     if(session.state==='used') {
+      if(!session.verified_at)throw invalidLink();
       const row=(await database.query('SELECT reference,version FROM csi_submissions WHERE invitation_id=$1',[session.invitation_id])).rows[0];
       return{stage:'complete',receipt:row,csrf:session.csrf_token};
     }

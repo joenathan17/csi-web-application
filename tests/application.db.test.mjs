@@ -175,6 +175,9 @@ test('CSI application enforces access, immutable history, recoverable processing
       const pending=async()=>(await pool.query('SELECT count(*)::int n FROM public_sessions WHERE invitation_id=$1 AND verified_at IS NULL',[invitation.id])).rows[0].n;
       assert.equal(await pending(),2);
       assert.equal((await ok('/public/session','GET',undefined,opened.actor)).stage,'verification');
+      // Another tab of the same browser sends the same cookie and must get the same session back.
+      const sameBrowser=await request('/public/open','POST',{token:new URL(invitation.url).hash.slice(1)},null,{cookie:opened.actor.cookie});
+      assert.equal(sameBrowser.json().csrf,opened.actor.csrf);assert.equal(sameBrowser.headers['set-cookie'].split(';')[0],opened.actor.cookie);assert.equal(await pending(),2);
       for(let attempt=0;attempt<5;attempt++)assert.equal((await app.inject({method:'POST',url:`${prefix}/public/open`,remoteAddress:'203.0.113.200',payload:{token:new URL(invitation.url).hash.slice(1)}})).statusCode,200);
       assert.equal(await pending(),5);
       assert.equal((await request('/public/session','GET',undefined,opened.actor)).statusCode,410,'the oldest pending session is dropped at the cap');
@@ -198,12 +201,15 @@ test('CSI application enforces access, immutable history, recoverable processing
     await t.test('validation leaves the link usable and simultaneous submits accept one immutable version',async()=>{
       assert.equal((await request('/public/submit','POST',{...answers,confirmed:false},publicUser)).statusCode,400);
       assert.equal((await request('/public/submit','POST',{...answers,picEmail:'other@example.com'},publicUser)).statusCode,400);
+      const opening=await request('/public/open','POST',{token:new URL(invitation.url).hash.slice(1)},null);
+      const bystander={cookie:opening.headers['set-cookie'].split(';')[0],csrf:opening.json().csrf};
       const responses=await Promise.all([request('/public/submit','POST',answers,publicUser),request('/public/submit','POST',answers,publicUser)]);
       assert.deepEqual(responses.map(r=>r.statusCode).sort(),[200,410]);receipt=responses.find(r=>r.statusCode===200).json();assert.equal(receipt.version,1);
       const rows=(await pool.query('SELECT * FROM csi_submissions WHERE distributor_id=$1',[distributor])).rows;assert.equal(rows.length,1);submissionId=rows[0].id;
       assert.equal(rows[0].form_snapshot.version,'sample-1');assert.equal(rows[0].answers.shippingInstructions,'Handle carefully');
       await assert.rejects(pool.query(`UPDATE csi_submissions SET company_name='Tampered' WHERE id=$1`,[submissionId]),{code:'23514'});
       assert.equal((await ok('/public/session','GET',undefined,publicUser)).stage,'complete');
+      assert.equal((await request('/public/session','GET',undefined,bystander)).statusCode,410,'an unverified holder of the link sees no receipt');
       assert.equal((await pool.query('SELECT state FROM invitations WHERE id=$1',[invitation.id])).rows[0].state,'used');
     });
     await t.test('local PDF failures preserve acceptance and durable retry produces an authorized PDF',async()=>{
@@ -329,6 +335,11 @@ test('CSI application enforces access, immutable history, recoverable processing
       const imported=await ok('/distributors','POST',{...profile,name:'Imported fixture',externalCode:'25'});assert.equal(imported.externalCode,'025');
       assert.equal((await ok('/settings/distributor-numbering')).nextCode,'026');
       assert.equal((await request('/distributors','POST',{...profile,externalCode:'025'})).statusCode,409);
+      // A supplied number moves the shared counter, so it needs the same role as Settings.
+      for(const externalCode of ['9007199254740991','27'])assert.equal((await request('/distributors','POST',{...profile,externalCode},users.logistics)).statusCode,403);
+      assert.equal((await ok('/settings/distributor-numbering')).nextCode,'026');
+      const assigned=await ok('/distributors','POST',{...profile,name:'Assigned by logistics',externalCode:undefined},users.logistics);assert.equal(assigned.externalCode,'026');
+      await ok(`/distributors/${assigned.id}`,'PUT',{...profile,name:'Edited by logistics',externalCode:'026'},users.logistics);
     });
     await t.test('three digits is a minimum display width, so 999 is followed by 1000',async()=>{
       const endpoint='/settings/distributor-numbering';

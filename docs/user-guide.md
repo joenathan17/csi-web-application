@@ -1,8 +1,8 @@
 # CSI App User Guide
 
-**Desktop walkthrough · Version 0.4.0 · 11 December 2026**
+**Desktop walkthrough · Version 0.4.17 · 23 December 2026**
 
-Follow the steps in order to set up CSI, invite a distributor’s PIC, receive a Customer Shipment Instruction (CSI), and manage the resulting record. This guide describes the desktop workspace. It uses the menu names shown in the 0.4.0 interface; available actions depend on your access role. Dates use Jakarta time (UTC+7).
+Follow the steps in order to set up CSI, invite a distributor’s PIC, receive a Customer Shipment Instruction (CSI), and manage the resulting record. This guide describes the desktop workspace. It uses the menu names shown in the 0.4.17 interface; available actions depend on your access role. Dates use Jakarta time (UTC+7).
 
 
 ## Step 1 — Sign in and find your way around
@@ -141,7 +141,7 @@ Follow the steps in order to set up CSI, invite a distributor’s PIC, receive a
 
 ![Desktop processing jobs](guide-step-10-processing.png)
 
-*Figure 11. Processing jobs, including a failed job that can be retried.*
+*Figure 11. Processing jobs, including a failed job that can be retried and uncertain jobs that need a confirmed outcome.*
 
 ## Step 11 — Request and complete permanent deletion
 
@@ -153,7 +153,7 @@ Follow the steps in order to set up CSI, invite a distributor’s PIC, receive a
 
 ![Desktop deletion approvals](guide-step-11-approvals.png)
 
-*Figure 12. Pending permanent deletion request awaiting review by a different person.*
+*Figure 12. One deletion request awaiting review by a different person, and one approved request.*
 
 ---PAGEBREAK---
 

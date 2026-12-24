@@ -2,6 +2,12 @@
 
 Application versions follow semantic versioning. The SRS has a separate document version.
 
+## [0.4.18] - 2026-12-24
+
+### Changed
+
+- Separate the Reconcile file and Upload again actions for an uncertain PDF
+
 ## [0.4.17] - 2026-12-23
 
 ### Changed

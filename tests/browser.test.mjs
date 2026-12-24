@@ -241,7 +241,9 @@ test('desktop and mobile staff/customer workflow reaches a saved CSI and downloa
     await page.getByRole('link',{name:'Excel',exact:true}).click();await page.getByRole('alert').waitFor();await waitReady(page);assert.equal(await page.locator('dialog.activity-dialog[open]').count(),0);await page.unroute(exportUrl,failDownload);
     // Staff can close uncertain work and withdraw an approved deletion.
     const uncertain=async()=>(await pool.query(`SELECT kind,status FROM outbox_jobs WHERE deduplication_key IN (SELECT id::text FROM outbox_jobs WHERE distributor_id=$1) AND (error_code='SYNTHETIC_UNCERTAIN' OR status IN ('completed','queued')) AND distributor_id=$1 ORDER BY kind`,[archived])).rows;
-    await page.goto(address+'/CSI/jobs?status=attention');await page.getByRole('button',{name:'Resolve',exact:true}).click();
+    await page.goto(address+'/CSI/jobs?status=attention');await page.getByRole('button',{name:'Resolve',exact:true}).waitFor();
+    const reconcileBox=await page.getByRole('button',{name:'Reconcile file',exact:true}).boundingBox(),uploadBox=await page.getByRole('button',{name:'Upload again',exact:true}).boundingBox();assert.ok(Math.max(uploadBox.x-(reconcileBox.x+reconcileBox.width),uploadBox.y-(reconcileBox.y+reconcileBox.height))>=8,'Actions for an uncertain PDF should not run together');
+    await page.getByRole('button',{name:'Resolve',exact:true}).click();
     await page.getByRole('dialog').getByRole('combobox').selectOption('delivered');await page.getByRole('dialog').getByRole('button',{name:'Resolve email'}).click();
     await page.getByRole('button',{name:'Resolve',exact:true}).waitFor({state:'detached'});await page.getByRole('dialog').waitFor({state:'detached'});
     await page.getByRole('button',{name:'Upload again',exact:true}).click();await page.getByRole('dialog').getByRole('checkbox').check();await page.getByRole('dialog').getByRole('button',{name:'Upload again'}).click();
